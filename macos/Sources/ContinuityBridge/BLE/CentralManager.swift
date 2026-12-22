@@ -42,6 +42,10 @@ public final class CentralManager: NSObject, @unchecked Sendable {
             // 1. Reattach if system already holds a BLE connection
             let alreadyConnected = self.central.retrieveConnectedPeripherals(withServices: [serviceUUID])
             if let existing = alreadyConnected.first {
+                if existing.state == .connected, let currentSession = self.session, currentSession.peripheral.identifier == existing.identifier {
+                    currentSession.rediscoverServices()
+                    return
+                }
                 self.connect(to: existing)
                 return
             }
@@ -61,15 +65,35 @@ public final class CentralManager: NSObject, @unchecked Sendable {
         }
     }
 
-    public func sendControlCommand(msgType: ProtocolConstants.MsgType, payload: Data = Data()) {
-        queue.async { [weak self] in
-            self?.session?.sendControlCommand(msgType: msgType, payload: payload)
+    @discardableResult
+    public func sendControlCommand(
+        msgType: ProtocolConstants.MsgType,
+        payload: Data = Data(),
+        queueIfRediscovering: Bool = true
+    ) -> Bool {
+        queue.sync {
+            guard let session = self.session else { return false }
+            return session.sendControlCommand(
+                msgType: msgType,
+                payload: payload,
+                queueIfRediscovering: queueIfRediscovering
+            )
         }
     }
 
-    public func sendSyncPayload(msgType: ProtocolConstants.MsgType, payload: Data) {
-        queue.async { [weak self] in
-            self?.session?.sendSyncPayload(msgType: msgType, payload: payload)
+    @discardableResult
+    public func sendSyncPayload(
+        msgType: ProtocolConstants.MsgType,
+        payload: Data,
+        queueIfRediscovering: Bool = true
+    ) -> Bool {
+        queue.sync {
+            guard let session = self.session else { return false }
+            return session.sendSyncPayload(
+                msgType: msgType,
+                payload: payload,
+                queueIfRediscovering: queueIfRediscovering
+            )
         }
     }
 
@@ -103,6 +127,10 @@ extension CentralManager: CBCentralManagerDelegate {
         onEvent(.bluetoothState(central.state))
         if central.state == .poweredOn {
             startScanning()
+        } else {
+            reconnectWorkItem?.cancel()
+            session = nil
+            onEvent(.disconnected)
         }
     }
 

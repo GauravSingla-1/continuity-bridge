@@ -29,6 +29,12 @@ class BleAdvertiser(
         }
 
         override fun onStartFailure(errorCode: Int) {
+            if (errorCode == ADVERTISE_FAILED_ALREADY_STARTED) {
+                isAdvertising = true
+                Log.d(TAG, "BLE advertising already active")
+                onStateChanged(true, null)
+                return
+            }
             isAdvertising = false
             val msg = "BLE advertise failed (code=$errorCode)"
             Log.w(TAG, msg)

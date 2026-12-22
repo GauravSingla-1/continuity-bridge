@@ -10,7 +10,15 @@ enum class BleLinkState {
     ERROR
 }
 
+enum class LinkTransport {
+    NONE,
+    WIFI,
+    BLE,
+    WIFI_AND_BLE
+}
+
 enum class ShizukuHealth {
+    NOT_INSTALLED,
     UNAVAILABLE,
     PERMISSION_NEEDED,
     READY
@@ -45,13 +53,15 @@ data class ActivityEntry(
 
 data class BridgeUiState(
     val linkState: BleLinkState = BleLinkState.IDLE,
+    val transport: LinkTransport = LinkTransport.NONE,
     val peerName: String? = null,
     val peerAddress: String? = null,
     val negotiatedMtu: Int = ProtocolConstants.FALLBACK_MTU,
     val rssiDbm: Int = -58,
     val batteryPct: Int = 100,
     val isCharging: Boolean = false,
-    val shizukuHealth: ShizukuHealth = ShizukuHealth.UNAVAILABLE,
+    val backgroundBridgeReady: Boolean = false,
+    val shizukuHealth: ShizukuHealth = ShizukuHealth.NOT_INSTALLED,
     val hotspotStatus: HotspotStatus = HotspotStatus.OFF,
     val hotspotSsid: String? = null,
     val appleVendorIeActive: Boolean = false,
@@ -60,11 +70,18 @@ data class BridgeUiState(
     val batteryOptimizationIgnored: Boolean = false,
     val clipboardSyncEnabled: Boolean = true,
     val otpSyncEnabled: Boolean = true,
+    val soundEffectsEnabled: Boolean = true,
     val localDeviceId: String = "",
     val localDeviceName: String = "Android",
+    val localWifiIp: String? = null,
     val pairingUri: String = "",
     val lastError: String? = null,
+    val toastMessage: String? = null,
+    val toastIsError: Boolean = false,
     val activeTransferProgress: Float? = null,
     val activeTransferLabel: String? = null,
     val activityFeed: List<ActivityEntry> = emptyList()
-)
+) {
+    val isConnected: Boolean
+        get() = transport != LinkTransport.NONE || linkState == BleLinkState.CONNECTED
+}

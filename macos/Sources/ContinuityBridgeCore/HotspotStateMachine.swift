@@ -43,6 +43,7 @@ public struct HotspotStateMachine: Sendable, Equatable {
 
     public let debounceInterval: TimeInterval
     public private(set) var state: State
+    public private(set) var autoHotspotSuppressed: Bool = false
 
     public init(debounceInterval: TimeInterval = 5.0, initialState: State = .idle) {
         self.debounceInterval = debounceInterval
@@ -56,16 +57,22 @@ public struct HotspotStateMachine: Sendable, Equatable {
             if let ssid = ssid, !ssid.isEmpty {
                 switch state {
                 case .joiningHotspot(let target, _) where target == ssid:
+                    autoHotspotSuppressed = false
                     state = .connectedToHotspot(ssid: ssid)
                     return .none
                 case .connectedToHotspot(let current) where current == ssid:
                     return .none
                 default:
                     let wasDebouncing = isDebouncing
+                    autoHotspotSuppressed = false
                     state = .connectedToWifi(ssid: ssid)
                     return wasDebouncing ? .cancelDebounce : .none
                 }
             } else {
+                if autoHotspotSuppressed {
+                    state = .idle
+                    return .none
+                }
                 switch state {
                 case .debouncing, .requestingHotspot, .joiningHotspot:
                     return .none
@@ -77,7 +84,7 @@ public struct HotspotStateMachine: Sendable, Equatable {
 
         case .debounceTimerFired(let knownNetworkFound):
             guard case .debouncing = state else { return .none }
-            if knownNetworkFound {
+            if knownNetworkFound || autoHotspotSuppressed {
                 state = .idle
                 return .none
             }
@@ -85,14 +92,19 @@ public struct HotspotStateMachine: Sendable, Equatable {
             return .sendCommandHotspotOn
 
         case .manualToggleOn:
+            autoHotspotSuppressed = false
             state = .requestingHotspot
             return .sendCommandHotspotOn
 
         case .manualToggleOff:
+            autoHotspotSuppressed = true
             state = .idle
             return .sendCommandHotspotOff
 
         case .hotspotReady(let ssid, let passphrase):
+            if case .connectedToHotspot(let current) = state, current == ssid {
+                return .none
+            }
             state = .joiningHotspot(ssid: ssid, passphrase: passphrase)
             return .associateToHotspot(ssid: ssid, passphrase: passphrase)
 
@@ -105,10 +117,12 @@ public struct HotspotStateMachine: Sendable, Equatable {
             return .none
 
         case .associationSucceeded(let ssid):
+            autoHotspotSuppressed = false
             state = .connectedToHotspot(ssid: ssid)
             return .none
 
         case .associationFailed(let reason):
+            guard case .joiningHotspot = state else { return .none }
             state = .failed(reason: reason)
             return .none
         }

@@ -16,40 +16,53 @@ import dev.continuitybridge.core.BleLinkState
 import dev.continuitybridge.core.BridgeUiState
 import dev.continuitybridge.core.CryptoBox
 import dev.continuitybridge.core.HotspotStatus
+import dev.continuitybridge.core.LinkTransport
 import dev.continuitybridge.core.ProtocolConstants
 import dev.continuitybridge.core.ShizukuHealth
 import dev.continuitybridge.core.TlvCodec
 import dev.continuitybridge.core.TlvCodec.getString
 import dev.continuitybridge.core.TlvCodec.getUInt64
+import dev.continuitybridge.daemon.LocalShellBridgeClient
 import dev.continuitybridge.hotspot.HotspotController
-import dev.continuitybridge.service.BridgeForegroundService
 import dev.continuitybridge.shizuku.ShizukuBridgeClient
 import dev.continuitybridge.sync.ClipboardBridge
 import dev.continuitybridge.sync.LanTransferServer
 import dev.continuitybridge.sync.OtpNotificationListener
+import dev.continuitybridge.wifi.WifiLinkServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.util.UUID
 
 /**
- * Application-scoped orchestrator connecting BLE GATT Server, Shizuku UID 2000 bridge,
- * Apple Vendor IE HotspotController, ClipboardBridge, OTP Listener, and LanTransferServer.
+ * Application-scoped orchestrator unifying encrypted BLE (always-on, no Wi-Fi needed) +
+ * Wi-Fi fast-lane + ContinuityBridge's built-in UID 2000 daemon (`LocalShellBridgeClient`)
+ * for 100% silent zero-touch Instant Hotspot, background Universal Clipboard, 2FA OTPs, and File Handoff.
  */
-class ContinuityBridgeApp : Application(), GattServerManager.Listener {
+class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkServer.Listener {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var toastJob: Job? = null
+
+    @Volatile private var bleConnected = false
+    @Volatile private var wifiConnected = false
 
     lateinit var localDeviceId: String
         private set
     lateinit var pairingSecret: ByteArray
         private set
 
+    lateinit var shellBridge: LocalShellBridgeClient
+        private set
     lateinit var shizukuClient: ShizukuBridgeClient
         private set
     lateinit var hotspotController: HotspotController
@@ -57,6 +70,8 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
     lateinit var gattServer: GattServerManager
         private set
     lateinit var bleAdvertiser: BleAdvertiser
+        private set
+    lateinit var wifiLinkServer: WifiLinkServer
         private set
     lateinit var clipboardBridge: ClipboardBridge
         private set
@@ -70,49 +85,73 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
         super.onCreate()
         loadOrCreateIdentity()
 
-        val deviceName = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+        val btName = runCatching {
+            Settings.Secure.getString(contentResolver, "bluetooth_name")
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        val deviceName = btName ?: "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
         val pairingUri = CryptoBox.buildPairingUri(localDeviceId, deviceName, pairingSecret)
 
         _uiState.update {
             it.copy(
                 localDeviceId = localDeviceId,
                 localDeviceName = deviceName,
+                localWifiIp = findLocalWifiIp(),
                 pairingUri = pairingUri
             )
         }
 
+        shellBridge = LocalShellBridgeClient(
+            context = this,
+            onBackgroundClipChanged = { text ->
+                if (_uiState.value.clipboardSyncEnabled) {
+                    clipboardBridge.handleLocalClipChanged(text)
+                }
+            }
+        )
+
         shizukuClient = ShizukuBridgeClient(
             context = this,
             onBinderDiedCallback = {
-                _uiState.update { it.copy(shizukuHealth = ShizukuHealth.UNAVAILABLE) }
-                clipboardBridge.detach()
-                BridgeForegroundService.postShizukuRecoveryNotification(this)
-                addActivity(ActivityKind.SYSTEM, "Shizuku disconnected", "Restart via Wireless Debugging", isOutgoing = false)
+                updatePrivilegedReadiness()
+                pushStatusSnapshotIfConnected()
             }
         )
-        hotspotController = HotspotController(shizukuClient)
+
+        hotspotController = HotspotController(
+            shizukuClient = shizukuClient,
+            shellBridge = shellBridge,
+            context = this
+        )
         gattServer = GattServerManager(this, this)
         bleAdvertiser = BleAdvertiser(this) { advertising, error ->
             _uiState.update { state ->
                 val nextLink = when {
-                    state.linkState == BleLinkState.CONNECTED -> BleLinkState.CONNECTED
+                    bleConnected || wifiConnected -> BleLinkState.CONNECTED
                     advertising -> BleLinkState.ADVERTISING
-                    error != null -> BleLinkState.ERROR
+                    error != null -> BleLinkState.IDLE
                     else -> BleLinkState.IDLE
                 }
-                state.copy(linkState = nextLink, lastError = error)
+                state.copy(linkState = nextLink)
             }
         }
+        wifiLinkServer = WifiLinkServer(
+            context = this,
+            deviceNameProvider = { _uiState.value.localDeviceName },
+            deviceIdProvider = { localDeviceId },
+            listener = this
+        )
         clipboardBridge = ClipboardBridge(
+            context = this,
             localDeviceId = localDeviceId,
             shizukuClient = shizukuClient,
+            shellBridge = shellBridge,
             isEnabled = { _uiState.value.clipboardSyncEnabled },
             onOutgoingClip = { msgType, payload, preview ->
-                val sent = gattServer.sendSyncFrame(msgType, payload)
+                val sent = sendSyncToMac(msgType, payload)
                 addActivity(
                     kind = ActivityKind.CLIPBOARD,
-                    title = if (msgType == ProtocolConstants.MsgType.HANDOFF_URL) "URL sent to Mac" else "Clipboard sent",
-                    subtitle = if (sent) preview else "Queued (Mac not connected)",
+                    title = if (msgType == ProtocolConstants.MsgType.HANDOFF_URL) "URL sent to Mac" else "Sent to Mac",
+                    subtitle = if (sent) preview else "Mac offline · $preview",
                     copyableText = preview,
                     isOutgoing = true
                 )
@@ -120,7 +159,7 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
             onIncomingClipApplied = { preview, isUrl ->
                 addActivity(
                     kind = ActivityKind.CLIPBOARD,
-                    title = if (isUrl) "URL from Mac" else "Clipboard from Mac",
+                    title = if (isUrl) "URL from Mac" else "Copied from Mac",
                     subtitle = preview,
                     copyableText = preview,
                     isOutgoing = false
@@ -129,34 +168,50 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
         )
         lanServer = LanTransferServer(
             pairingSecret = pairingSecret,
+            preferHotspotSubnet = { _uiState.value.hotspotStatus == HotspotStatus.ACTIVE },
             onProgress = { progress, label ->
                 _uiState.update { it.copy(activeTransferProgress = progress, activeTransferLabel = label) }
             },
             onComplete = { fileName ->
                 _uiState.update { it.copy(activeTransferProgress = null, activeTransferLabel = null) }
-                addActivity(ActivityKind.FILE_TRANSFER, "Sent $fileName", "Ephemeral LAN link closed", isOutgoing = true)
+                addActivity(ActivityKind.FILE_TRANSFER, "Sent $fileName", "Saved to Mac Downloads", isOutgoing = true)
+                showToast("Sent $fileName to Mac")
+            },
+            onTimeout = { fileName ->
+                _uiState.update {
+                    it.copy(
+                        activeTransferProgress = null,
+                        activeTransferLabel = null,
+                        lastError = "Mac didn't receive $fileName — check Wi-Fi or Hotspot"
+                    )
+                }
+                showToast("Transfer timed out", isError = true)
             }
         )
 
         observeInternalFlows()
+        shellBridge.start()
         shizukuClient.start()
+        clipboardBridge.attachNative()
         refreshSystemPermissions()
     }
 
     fun startBridgeLink() {
-        val started = gattServer.start()
-        if (started) {
-            bleAdvertiser.start()
-        }
-        shizukuClient.bind { bridge ->
-            if (bridge != null) {
-                clipboardBridge.attach()
-                appScope.launch { hotspotController.refreshState() }
+        shellBridge.start()
+        wifiLinkServer.start()
+        _uiState.update { it.copy(localWifiIp = findLocalWifiIp()) }
+
+        runCatching {
+            if (gattServer.start()) {
+                bleAdvertiser.start()
             }
         }
+        clipboardBridge.attachNative()
+        appScope.launch { hotspotController.refreshState() }
     }
 
     fun stopBridgeLink() {
+        wifiLinkServer.stop()
         bleAdvertiser.stop()
         gattServer.stop()
         clipboardBridge.detach()
@@ -167,37 +222,98 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
         val enabledListeners = Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
         val otpComponent = ComponentName(this, OtpNotificationListener::class.java).flattenToString()
         val pm = getSystemService(PowerManager::class.java)
+        val szHealth = shizukuClient.refreshHealth()
+        val ready = shellBridge.connected.value || szHealth == ShizukuHealth.READY
         _uiState.update {
             it.copy(
-                shizukuHealth = shizukuClient.refreshHealth(),
+                backgroundBridgeReady = ready,
+                shizukuHealth = szHealth,
+                localWifiIp = findLocalWifiIp(),
                 notificationListenerEnabled = enabledListeners.contains(otpComponent),
                 batteryOptimizationIgnored = pm?.isIgnoringBatteryOptimizations(packageName) == true
             )
+        }
+        appScope.launch { hotspotController.refreshState() }
+        if (szHealth == ShizukuHealth.READY) {
+            shizukuClient.bind { bridge ->
+                if (bridge != null) {
+                    clipboardBridge.attach()
+                    pushStatusSnapshotIfConnected()
+                }
+            }
+        }
+    }
+
+    fun onSystemHotspotStateChanged(wifiApState: Int) {
+        val mapped = hotspotController.onSystemHotspotStateChanged(wifiApState)
+        _uiState.update { it.copy(hotspotStatus = mapped) }
+        if (mapped == HotspotStatus.OFF) {
+            appScope.launch {
+                val payload = TlvCodec.encoder()
+                    .putByte(ProtocolConstants.TlvTag.HOTSPOT_STATE, ProtocolConstants.HotspotStateCode.OFF)
+                    .build()
+                sendControlToMac(ProtocolConstants.MsgType.EVT_HOTSPOT_STOPPED, payload)
+            }
+        }
+    }
+
+    fun pushClipboardNow(forceResend: Boolean = true) {
+        if (!_uiState.value.isConnected) {
+            showToast("Open Continuity on your Mac first", isError = true)
+            return
+        }
+        val text = clipboardBridge.syncCurrentClipboardNow(forceResend = forceResend)
+        if (text == null) {
+            showToast("Clipboard is empty", isError = true)
+        } else {
+            showToast("Clipboard sent to Mac")
+        }
+    }
+
+    fun syncClipboardOnFocus() {
+        if (_uiState.value.isConnected && _uiState.value.clipboardSyncEnabled) {
+            clipboardBridge.syncCurrentClipboardNow(forceResend = false)
         }
     }
 
     fun setClipboardSyncEnabled(enabled: Boolean) {
         _uiState.update { it.copy(clipboardSyncEnabled = enabled) }
+        showToast(if (enabled) "Universal Clipboard on" else "Universal Clipboard paused")
     }
 
     fun setOtpSyncEnabled(enabled: Boolean) {
         _uiState.update { it.copy(otpSyncEnabled = enabled) }
+        showToast(if (enabled) "2FA Auto-Fill on" else "2FA Auto-Fill paused")
     }
 
-    fun setCompanionAssociated(associated: Boolean) {
-        _uiState.update { it.copy(companionAssociated = associated) }
+    fun setSoundEffectsEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(soundEffectsEnabled = enabled) }
+    }
+
+    fun showToast(message: String, isError: Boolean = false) {
+        toastJob?.cancel()
+        _uiState.update { it.copy(toastMessage = message, toastIsError = isError) }
+        toastJob = appScope.launch {
+            delay(if (isError) 3_000L else 2_200L)
+            _uiState.update { state ->
+                if (state.toastMessage == message) state.copy(toastMessage = null, toastIsError = false) else state
+            }
+        }
     }
 
     fun toggleHotspot() {
         appScope.launch {
             if (_uiState.value.hotspotStatus == HotspotStatus.ACTIVE) {
-                val ok = hotspotController.disableHotspot()
-                if (ok) {
+                val stopped = hotspotController.disableHotspot()
+                if (stopped) {
                     val payload = TlvCodec.encoder()
                         .putByte(ProtocolConstants.TlvTag.HOTSPOT_STATE, ProtocolConstants.HotspotStateCode.OFF)
                         .build()
-                    gattServer.sendControlEvent(ProtocolConstants.MsgType.EVT_HOTSPOT_STOPPED, payload)
-                    addActivity(ActivityKind.HOTSPOT, "Instant Hotspot stopped", "Auto-shutdown timer cleared")
+                    sendControlToMac(ProtocolConstants.MsgType.EVT_HOTSPOT_STOPPED, payload)
+                    addActivity(ActivityKind.HOTSPOT, "Hotspot stopped", "Power saved")
+                    showToast("Instant Hotspot off")
+                } else {
+                    showToast("Couldn't stop hotspot", isError = true)
                 }
             } else {
                 enableHotspotAndNotify(ProtocolConstants.DEFAULT_HOTSPOT_TIMEOUT_MS)
@@ -207,15 +323,27 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
 
     fun shareBytesOverLan(bytes: ByteArray, fileName: String, contentType: String) {
         appScope.launch {
-            val offer = lanServer.startOffer(bytes, fileName, contentType) ?: run {
-                _uiState.update { it.copy(lastError = "No local Wi-Fi/Hotspot IP for transfer") }
+            if (!_uiState.value.isConnected) {
+                showToast("Connect to your Mac first", isError = true)
                 return@launch
             }
-            val sent = gattServer.sendSyncFrame(ProtocolConstants.MsgType.LAN_HANDOFF_REQ, offer.toTlvPayload())
+            val offer = lanServer.startOffer(bytes, fileName, contentType) ?: run {
+                val msg = "Connect to Wi-Fi or Instant Hotspot first"
+                _uiState.update { it.copy(lastError = msg) }
+                showToast(msg, isError = true)
+                return@launch
+            }
+            val sent = sendSyncToMac(ProtocolConstants.MsgType.LAN_HANDOFF_REQ, offer.toTlvPayload())
+            if (!sent) {
+                lanServer.stop()
+                _uiState.update { it.copy(activeTransferProgress = null, activeTransferLabel = null) }
+                showToast("Couldn't reach Mac", isError = true)
+                return@launch
+            }
             addActivity(
                 kind = ActivityKind.FILE_TRANSFER,
-                title = "Offering $fileName",
-                subtitle = if (sent) "${bytes.size / 1024} KB · Ephemeral AES-GCM link" else "Waiting for BLE peer",
+                title = "Sending $fileName",
+                subtitle = "${maxOf(1, bytes.size / 1024)} KB · Encrypted LAN",
                 isOutgoing = true
             )
         }
@@ -223,19 +351,24 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
 
     fun dispatchOtpEvent(code: String, sender: String, payload: ByteArray) {
         appScope.launch {
-            val sent = gattServer.sendSyncFrame(ProtocolConstants.MsgType.OTP_EVENT, payload)
+            val sent = sendSyncToMac(ProtocolConstants.MsgType.OTP_EVENT, payload)
             addActivity(
                 kind = ActivityKind.OTP,
-                title = "2FA OTP · $code",
-                subtitle = if (sent) "Pushed from $sender to Mac" else "Captured from $sender (Mac offline)",
+                title = "2FA · $code",
+                subtitle = if (sent) "Sent from $sender to Mac" else "Captured from $sender (Mac offline)",
                 copyableText = code,
                 isOutgoing = true
             )
+            if (sent) showToast("OTP $code sent to Mac")
         }
     }
 
     fun onBatteryUpdated(pct: Int, charging: Boolean) {
+        val prev = _uiState.value
         _uiState.update { it.copy(batteryPct = pct, isCharging = charging) }
+        if (prev.batteryPct != pct || prev.isCharging != charging) {
+            pushStatusSnapshotIfConnected()
+        }
     }
 
     fun addActivity(
@@ -257,28 +390,57 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
         }
     }
 
+    // region WifiLinkServer.Listener
+
+    override fun onWifiLinkStateChanged(connected: Boolean, peerName: String?, peerAddress: String?) {
+        wifiConnected = connected
+        recomputeTransportState(peerName = peerName, peerAddress = peerAddress, mtu = null)
+        if (connected) {
+            addActivity(ActivityKind.SYSTEM, "Connected over Wi-Fi", peerAddress ?: "Local network")
+            pushStatusSnapshotIfConnected()
+        }
+    }
+
+    override fun onWifiControlCommand(message: ReassembledMessage) {
+        if (message.msgType == ProtocolConstants.MsgType.CMD_PING) {
+            // Reply directly on the Wi-Fi socket so WifiLinkClient keepalive verifies TCP liveness independently of BLE.
+            appScope.launch {
+                val tlvs = runCatching { TlvCodec.decode(message.payload) }.getOrDefault(emptyMap())
+                val ts = tlvs.getUInt64(ProtocolConstants.TlvTag.TIMESTAMP_MS) ?: System.currentTimeMillis()
+                val pong = TlvCodec.encoder()
+                    .putUInt64(ProtocolConstants.TlvTag.TIMESTAMP_MS, ts)
+                    .putByte(ProtocolConstants.TlvTag.BATTERY_PCT, _uiState.value.batteryPct.toByte())
+                    .build()
+                wifiLinkServer.sendControlEvent(ProtocolConstants.MsgType.EVT_PONG, pong)
+            }
+            return
+        }
+        onControlCommand(message)
+    }
+
+    override fun onWifiSyncMessage(message: ReassembledMessage) {
+        onSyncMessage(message)
+    }
+
+    // endregion
+
     // region GattServerManager.Listener
 
     override fun onLinkStateChanged(state: BleLinkState, deviceName: String?, address: String?, mtu: Int) {
-        _uiState.update {
-            it.copy(
-                linkState = state,
-                peerName = deviceName ?: it.peerName,
-                peerAddress = address,
-                negotiatedMtu = mtu
-            )
-        }
-        if (state == BleLinkState.CONNECTED) {
-            addActivity(ActivityKind.SYSTEM, "Linked to ${deviceName ?: "Mac"}", "Encrypted BLE · MTU $mtu")
-            appScope.launch {
-                gattServer.sendControlEvent(ProtocolConstants.MsgType.EVT_STATUS, getStatusSnapshotPayload())
-            }
+        bleConnected = state == BleLinkState.CONNECTED
+        recomputeTransportState(peerName = deviceName, peerAddress = address, mtu = mtu)
+        if (bleConnected) {
+            addActivity(ActivityKind.SYSTEM, "Connected via Bluetooth", deviceName ?: "Mac")
+            pushStatusSnapshotIfConnected()
         }
     }
 
     override fun onControlCommand(message: ReassembledMessage) {
         appScope.launch {
             val tlvs = runCatching { TlvCodec.decode(message.payload) }.getOrDefault(emptyMap())
+            tlvs.getString(ProtocolConstants.TlvTag.DEVICE_NAME)?.takeIf { it.isNotBlank() }?.let { macName ->
+                _uiState.update { it.copy(peerName = macName) }
+            }
             when (message.msgType) {
                 ProtocolConstants.MsgType.CMD_HOTSPOT_ON -> {
                     val timeout = tlvs.getUInt64(ProtocolConstants.TlvTag.TIMEOUT_MS)
@@ -286,14 +448,17 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
                     enableHotspotAndNotify(timeout)
                 }
                 ProtocolConstants.MsgType.CMD_HOTSPOT_OFF -> {
-                    hotspotController.disableHotspot()
+                    val stopped = hotspotController.disableHotspot()
                     val payload = TlvCodec.encoder()
                         .putByte(ProtocolConstants.TlvTag.HOTSPOT_STATE, ProtocolConstants.HotspotStateCode.OFF)
                         .build()
-                    gattServer.sendControlEvent(ProtocolConstants.MsgType.EVT_HOTSPOT_STOPPED, payload)
+                    sendControlToMac(ProtocolConstants.MsgType.EVT_HOTSPOT_STOPPED, payload)
+                    if (stopped) {
+                        addActivity(ActivityKind.HOTSPOT, "Hotspot stopped by Mac", "Power saved")
+                    }
                 }
                 ProtocolConstants.MsgType.CMD_REQUEST_STATUS -> {
-                    gattServer.sendControlEvent(ProtocolConstants.MsgType.EVT_STATUS, getStatusSnapshotPayload())
+                    sendControlToMac(ProtocolConstants.MsgType.EVT_STATUS, getStatusSnapshotPayload())
                 }
                 ProtocolConstants.MsgType.CMD_PING -> {
                     val ts = tlvs.getUInt64(ProtocolConstants.TlvTag.TIMESTAMP_MS) ?: System.currentTimeMillis()
@@ -301,7 +466,7 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
                         .putUInt64(ProtocolConstants.TlvTag.TIMESTAMP_MS, ts)
                         .putByte(ProtocolConstants.TlvTag.BATTERY_PCT, _uiState.value.batteryPct.toByte())
                         .build()
-                    gattServer.sendControlEvent(ProtocolConstants.MsgType.EVT_PONG, pong)
+                    sendControlToMac(ProtocolConstants.MsgType.EVT_PONG, pong)
                 }
                 ProtocolConstants.MsgType.LAN_HANDOFF_DONE -> {
                     lanServer.handleHandoffDone(tlvs.getString(ProtocolConstants.TlvTag.ONE_TIME_TOKEN))
@@ -330,65 +495,135 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
             HotspotStatus.STOPPING -> ProtocolConstants.HotspotStateCode.STOPPING
             HotspotStatus.ERROR -> ProtocolConstants.HotspotStateCode.ERROR
         }
-        val szCode = when (s.shizukuHealth) {
-            ShizukuHealth.UNAVAILABLE -> ProtocolConstants.ShizukuStatusCode.UNAVAILABLE
-            ShizukuHealth.READY -> ProtocolConstants.ShizukuStatusCode.READY
-            ShizukuHealth.PERMISSION_NEEDED -> ProtocolConstants.ShizukuStatusCode.PERMISSION_NEEDED
+        val bridgeCode = if (s.backgroundBridgeReady) {
+            ProtocolConstants.ShizukuStatusCode.READY
+        } else {
+            ProtocolConstants.ShizukuStatusCode.UNAVAILABLE
         }
         return TlvCodec.encoder()
             .putByte(ProtocolConstants.TlvTag.HOTSPOT_STATE, hsCode)
             .putByte(ProtocolConstants.TlvTag.BATTERY_PCT, s.batteryPct.toByte())
             .putBoolean(ProtocolConstants.TlvTag.IS_CHARGING, s.isCharging)
             .putByte(ProtocolConstants.TlvTag.RSSI_DBM, s.rssiDbm.toByte())
-            .putByte(ProtocolConstants.TlvTag.SHIZUKU_OK, szCode)
+            .putByte(ProtocolConstants.TlvTag.SHIZUKU_OK, bridgeCode)
             .putBoolean(ProtocolConstants.TlvTag.APPLE_IE_OK, s.appleVendorIeActive)
             .putString(ProtocolConstants.TlvTag.DEVICE_NAME, s.localDeviceName)
             .apply {
-                s.hotspotSsid?.let { putString(ProtocolConstants.TlvTag.SSID, it) }
+                s.hotspotSsid?.takeIf { it.isNotBlank() }?.let { putString(ProtocolConstants.TlvTag.SSID, it) }
             }
             .build()
     }
 
     // endregion
 
+    private suspend fun sendControlToMac(msgType: Byte, payload: ByteArray): Boolean {
+        // BLE-first (Apple Continuity style): stays continuously alive across Wi-Fi <-> Hotspot switches.
+        if (bleConnected && gattServer.sendControlEvent(msgType, payload)) return true
+        if (wifiConnected && wifiLinkServer.sendControlEvent(msgType, payload)) return true
+        return false
+    }
+
+    private suspend fun sendSyncToMac(msgType: Byte, payload: ByteArray): Boolean {
+        if (bleConnected && payload.size <= ProtocolConstants.MAX_BLE_PAYLOAD_BYTES &&
+            gattServer.sendSyncFrame(msgType, payload)
+        ) {
+            return true
+        }
+        if (wifiConnected && wifiLinkServer.sendSyncFrame(msgType, payload)) return true
+        return false
+    }
+
+    private fun recomputeTransportState(peerName: String?, peerAddress: String?, mtu: Int?) {
+        val transport = when {
+            wifiConnected && bleConnected -> LinkTransport.WIFI_AND_BLE
+            wifiConnected -> LinkTransport.WIFI
+            bleConnected -> LinkTransport.BLE
+            else -> LinkTransport.NONE
+        }
+        _uiState.update { state ->
+            state.copy(
+                transport = transport,
+                linkState = if (transport != LinkTransport.NONE) BleLinkState.CONNECTED else BleLinkState.ADVERTISING,
+                peerName = peerName?.takeIf { it.isNotBlank() && it != "Mac" } ?: state.peerName ?: peerName,
+                peerAddress = peerAddress ?: state.peerAddress,
+                negotiatedMtu = mtu ?: state.negotiatedMtu,
+                lastError = if (transport != LinkTransport.NONE) null else state.lastError
+            )
+        }
+    }
+
+    private fun updatePrivilegedReadiness() {
+        val ready = shellBridge.connected.value || shizukuClient.health.value == ShizukuHealth.READY
+        _uiState.update {
+            it.copy(
+                backgroundBridgeReady = ready,
+                shizukuHealth = shizukuClient.health.value
+            )
+        }
+    }
+
+    private fun pushStatusSnapshotIfConnected() {
+        if (wifiConnected || bleConnected) {
+            appScope.launch {
+                sendControlToMac(ProtocolConstants.MsgType.EVT_STATUS, getStatusSnapshotPayload())
+            }
+        }
+    }
+
     private suspend fun enableHotspotAndNotify(timeoutMs: Long) {
-        val result = hotspotController.enableHotspot(timeoutMs)
+        val result = hotspotController.enableHotspot(shutdownTimeoutMs = timeoutMs)
         if (result.success) {
+            val ssid = result.credentials?.ssid.orEmpty()
+            val pass = result.credentials?.passphrase.orEmpty()
             val payload = TlvCodec.encoder()
                 .putByte(ProtocolConstants.TlvTag.HOTSPOT_STATE, ProtocolConstants.HotspotStateCode.ACTIVE)
                 .putBoolean(ProtocolConstants.TlvTag.APPLE_IE_OK, result.appleIeInjected)
                 .apply {
-                    result.credentials?.let {
-                        putString(ProtocolConstants.TlvTag.SSID, it.ssid)
-                        putString(ProtocolConstants.TlvTag.PASSPHRASE, it.passphrase)
+                    if (ssid.isNotBlank()) {
+                        putString(ProtocolConstants.TlvTag.SSID, ssid)
+                        putString(ProtocolConstants.TlvTag.PASSPHRASE, pass)
                     }
                 }
                 .build()
-            gattServer.sendControlEvent(ProtocolConstants.MsgType.EVT_HOTSPOT_READY, payload)
+            sendControlToMac(ProtocolConstants.MsgType.EVT_HOTSPOT_READY, payload)
             addActivity(
-                kind = ActivityKind.HOTSPOT,
-                title = "Instant Hotspot active",
-                subtitle = "${result.credentials?.ssid ?: "SoftAP"} · ${if (result.appleIeInjected) "Apple IE 0xDD active" else "Standard AP"}"
+                ActivityKind.HOTSPOT,
+                "Instant Hotspot active",
+                "${ssid.ifBlank { "SoftAP" }} · ${result.tier}"
             )
+            showToast("Hotspot active · ${ssid.ifBlank { "Ready" }}")
         } else {
             val payload = TlvCodec.encoder()
                 .putByte(ProtocolConstants.TlvTag.HOTSPOT_STATE, ProtocolConstants.HotspotStateCode.ERROR)
                 .putByte(ProtocolConstants.TlvTag.ERROR_CODE, result.errorCode)
                 .putString(ProtocolConstants.TlvTag.ERROR_MSG, result.errorMessage ?: "Hotspot failed")
                 .build()
-            gattServer.sendControlEvent(ProtocolConstants.MsgType.EVT_HOTSPOT_ERROR, payload)
-            _uiState.update { it.copy(lastError = result.errorMessage) }
+            sendControlToMac(ProtocolConstants.MsgType.EVT_HOTSPOT_ERROR, payload)
+            showToast(result.errorMessage ?: "Hotspot failed", isError = true)
             Log.w(TAG, "Hotspot enable failed: ${result.errorMessage}")
         }
     }
 
     private fun observeInternalFlows() {
         appScope.launch {
+            shellBridge.connected.collect { connected ->
+                updatePrivilegedReadiness()
+                if (connected) {
+                    hotspotController.refreshState()
+                    pushStatusSnapshotIfConnected()
+                }
+            }
+        }
+        appScope.launch {
             shizukuClient.health.collect { health ->
-                _uiState.update { it.copy(shizukuHealth = health) }
+                updatePrivilegedReadiness()
                 if (health == ShizukuHealth.READY) {
                     shizukuClient.bind { bridge ->
-                        if (bridge != null) clipboardBridge.attach()
+                        if (bridge != null) {
+                            clipboardBridge.attach()
+                            appScope.launch { hotspotController.refreshState() }
+                            pushStatusSnapshotIfConnected()
+                        }
                     }
                 }
             }
@@ -400,7 +635,9 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
         }
         appScope.launch {
             hotspotController.credentials.collect { creds ->
-                _uiState.update { it.copy(hotspotSsid = creds?.ssid) }
+                creds?.ssid?.takeIf { it.isNotBlank() }?.let { ssid ->
+                    _uiState.update { it.copy(hotspotSsid = ssid) }
+                }
             }
         }
         appScope.launch {
@@ -408,6 +645,21 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener {
                 _uiState.update { it.copy(appleVendorIeActive = active) }
             }
         }
+    }
+
+    private fun findLocalWifiIp(): String? {
+        val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
+        while (interfaces.hasMoreElements()) {
+            val iface = interfaces.nextElement()
+            if (!iface.isUp || iface.isLoopback) continue
+            if (!iface.name.lowercase().startsWith("wlan")) continue
+            val addrs = iface.inetAddresses
+            while (addrs.hasMoreElements()) {
+                val addr = addrs.nextElement()
+                if (addr is Inet4Address && !addr.isLoopbackAddress) return addr.hostAddress
+            }
+        }
+        return null
     }
 
     private fun loadOrCreateIdentity() {

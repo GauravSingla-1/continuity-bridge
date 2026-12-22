@@ -1,49 +1,98 @@
 import ContinuityBridgeCore
-import XCTest
+import Foundation
+import Testing
 
-final class HotspotStateMachineTests: XCTestCase {
-    func testWifiDisconnectDebouncesAndRequestsHotspotWhenNoKnownNetwork() {
+struct HotspotStateMachineTests {
+    @Test
+    func wifiDisconnectDebouncesAndRequestsHotspotWhenNoKnownNetwork() {
         var sm = HotspotStateMachine(debounceInterval: 5.0)
         let start = Date()
 
         let a1 = sm.handle(.wifiLinkChanged(ssid: nil, now: start))
-        XCTAssertEqual(a1, .startDebounce(seconds: 5.0))
-        XCTAssertTrue(sm.isDebouncing)
+        #expect(a1 == .startDebounce(seconds: 5.0))
+        #expect(sm.isDebouncing)
 
         let a2 = sm.handle(.debounceTimerFired(knownNetworkFound: false))
-        XCTAssertEqual(a2, .sendCommandHotspotOn)
-        XCTAssertEqual(sm.state, .requestingHotspot)
+        #expect(a2 == .sendCommandHotspotOn)
+        #expect(sm.state == .requestingHotspot)
 
         let a3 = sm.handle(.hotspotReady(ssid: "Pixel 9 Pro", passphrase: "secret"))
-        XCTAssertEqual(a3, .associateToHotspot(ssid: "Pixel 9 Pro", passphrase: "secret"))
+        #expect(a3 == .associateToHotspot(ssid: "Pixel 9 Pro", passphrase: "secret"))
 
         let a4 = sm.handle(.associationSucceeded(ssid: "Pixel 9 Pro"))
-        XCTAssertEqual(a4, .none)
-        XCTAssertEqual(sm.state, .connectedToHotspot(ssid: "Pixel 9 Pro"))
+        #expect(a4 == .none)
+        #expect(sm.state == .connectedToHotspot(ssid: "Pixel 9 Pro"))
     }
 
-    func testRoamingCancelsDebounce() {
+    @Test
+    func roamingCancelsDebounce() {
         var sm = HotspotStateMachine(debounceInterval: 5.0)
         _ = sm.handle(.wifiLinkChanged(ssid: nil, now: Date()))
         let action = sm.handle(.wifiLinkChanged(ssid: "Office-5G", now: Date()))
-        XCTAssertEqual(action, .cancelDebounce)
-        XCTAssertEqual(sm.state, .connectedToWifi(ssid: "Office-5G"))
+        #expect(action == .cancelDebounce)
+        #expect(sm.state == .connectedToWifi(ssid: "Office-5G"))
     }
 
-    func testKnownNetworkInScanSkipsHotspot() {
+    @Test
+    func knownNetworkInScanSkipsHotspot() {
         var sm = HotspotStateMachine(debounceInterval: 5.0)
         _ = sm.handle(.wifiLinkChanged(ssid: nil, now: Date()))
         let action = sm.handle(.debounceTimerFired(knownNetworkFound: true))
-        XCTAssertEqual(action, .none)
-        XCTAssertEqual(sm.state, .idle)
+        #expect(action == .none)
+        #expect(sm.state == .idle)
     }
 
-    func testManualToggleAndErrorState() {
+    @Test
+    func manualToggleAndErrorState() {
         var sm = HotspotStateMachine()
-        XCTAssertEqual(sm.handle(.manualToggleOn), .sendCommandHotspotOn)
-        XCTAssertEqual(sm.handle(.hotspotError(message: "Shizuku down")), .none)
-        XCTAssertEqual(sm.state, .failed(reason: "Shizuku down"))
-        XCTAssertEqual(sm.handle(.manualToggleOff), .sendCommandHotspotOff)
-        XCTAssertEqual(sm.state, .idle)
+        #expect(sm.handle(.manualToggleOn) == .sendCommandHotspotOn)
+        #expect(sm.handle(.hotspotError(message: "Shizuku down")) == .none)
+        #expect(sm.state == .failed(reason: "Shizuku down"))
+        #expect(sm.handle(.manualToggleOff) == .sendCommandHotspotOff)
+        #expect(sm.state == .idle)
+    }
+
+    @Test
+    func manualOffSuppressesImmediateAutoHotspotReTriggerUntilWifiReturns() {
+        var sm = HotspotStateMachine(debounceInterval: 5.0)
+        _ = sm.handle(.manualToggleOn)
+        _ = sm.handle(.hotspotReady(ssid: "Galaxy S25 Ultra 58CE", passphrase: "pass"))
+        _ = sm.handle(.associationSucceeded(ssid: "Galaxy S25 Ultra 58CE"))
+
+        // User explicitly clicks Hotspot OFF
+        #expect(sm.handle(.manualToggleOff) == .sendCommandHotspotOff)
+        #expect(sm.autoHotspotSuppressed == true)
+
+        // Mac temporarily loses Wi-Fi while disassociating from SoftAP: MUST NOT bounce hotspot back ON!
+        #expect(sm.handle(.wifiLinkChanged(ssid: nil, now: Date())) == .none)
+        #expect(sm.state == .idle)
+
+        // Once Mac joins Home Wi-Fi, auto-hotspot suppression clears cleanly
+        #expect(sm.handle(.wifiLinkChanged(ssid: "Home-5G", now: Date())) == .none)
+        #expect(sm.autoHotspotSuppressed == false)
+        #expect(sm.handle(.wifiLinkChanged(ssid: nil, now: Date())) == .startDebounce(seconds: 5.0))
+    }
+
+    @Test
+    func staleAssociationFailureAfterManualOffIsIgnored() {
+        var sm = HotspotStateMachine()
+        _ = sm.handle(.manualToggleOn)
+        _ = sm.handle(.hotspotReady(ssid: "Galaxy S25 Ultra 58CE", passphrase: "pass"))
+        #expect(sm.handle(.manualToggleOff) == .sendCommandHotspotOff)
+        #expect(sm.state == .idle)
+
+        // Delayed failure callback from a cancelled join must NOT overwrite .idle with .failed
+        #expect(sm.handle(.associationFailed(reason: "timed out")) == .none)
+        #expect(sm.state == .idle)
+    }
+
+    @Test
+    func duplicateHotspotReadyWhileAlreadyConnectedIsNoOp() {
+        var sm = HotspotStateMachine()
+        _ = sm.handle(.manualToggleOn)
+        #expect(sm.handle(.hotspotReady(ssid: "Galaxy S25 Ultra 58CE", passphrase: "p")) == .associateToHotspot(ssid: "Galaxy S25 Ultra 58CE", passphrase: "p"))
+        _ = sm.handle(.associationSucceeded(ssid: "Galaxy S25 Ultra 58CE"))
+        #expect(sm.handle(.hotspotReady(ssid: "Galaxy S25 Ultra 58CE", passphrase: "p")) == .none)
+        #expect(sm.state == .connectedToHotspot(ssid: "Galaxy S25 Ultra 58CE"))
     }
 }

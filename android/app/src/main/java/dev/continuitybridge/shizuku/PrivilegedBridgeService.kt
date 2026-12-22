@@ -1,7 +1,10 @@
 package dev.continuitybridge.shizuku
 
+import android.content.AttributionSource
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.ConnectivityManager
 import android.net.wifi.ScanResult
 import android.net.wifi.SoftApConfiguration
@@ -17,6 +20,7 @@ import dev.continuitybridge.core.ProtocolConstants
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.lang.reflect.Constructor
 import java.lang.reflect.InvocationHandler
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
@@ -26,18 +30,26 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
 /**
- * Shizuku UserService running as `shell` (UID 2000) with HiddenApiBypass.
- * Provides no-root `@SystemApi` access to:
+ * Privileged UID 2000 (`shell`) service with HiddenApiBypass.
+ * Used both by ContinuityBridge's built-in zero-extra-app `ShellBridgeMain` daemon
+ * and optionally by Shizuku UserService.
+ *
+ * Provides silent, zero-UI `@SystemApi` access to:
  * - SoftApConfiguration + Apple 802.11 Vendor Specific IE (0xDD, OUI 00:17:F2)
- * - TetheringManager / ConnectivityManager hotspot start & stop
- * - IClipboard background clip change listener & write under `com.android.shell`
+ * - 4-tier hotspot activation (`TetheringManager` -> `WifiManager.startTetheredHotspot` -> Samsung `SemWifiManager` -> `ConnectivityManager`)
+ * - `IClipboard` background listener & writer under `com.android.shell`
  */
 class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
 
     private var systemContext: Context? = null
     private var clipboardCallback: IClipboardCallback? = null
     private var registeredClipListenerBinder: IInterface? = null
+    private var registeredNativeClipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
     private var clipboardServiceObj: Any? = null
+
+    @Volatile
+    var lastHotspotTier: String = "none"
+        private set
 
     private val directExecutor = Executor { runnable -> runnable.run() }
 
@@ -48,7 +60,7 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
     init {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             runCatching { HiddenApiBypass.addHiddenApiExemptions("") }
-                .onFailure { Log.w(TAG, "HiddenApiBypass init warning: ${it.message}") }
+                .onFailure { Log.w(TAG, "HiddenApiBypass init warning: ${rootCauseMsg(it)}") }
         }
         Log.i(TAG, "PrivilegedBridgeService initialized (uid=${Process.myUid()})")
     }
@@ -67,15 +79,15 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
             val builderCtor = SoftApConfiguration.Builder::class.java.getConstructor(SoftApConfiguration::class.java)
             val builder = builderCtor.newInstance(current)
 
-            // Invoke @SystemApi builder methods via reflection for API 33–36 compatibility
             val effectiveTimeout = if (shutdownTimeoutMs > 0) shutdownTimeoutMs else ProtocolConstants.DEFAULT_HOTSPOT_TIMEOUT_MS
-            builder.javaClass.getMethod("setAutoShutdownEnabled", Boolean::class.javaPrimitiveType)
-                .invoke(builder, true)
-            builder.javaClass.getMethod("setShutdownTimeoutMillis", Long::class.javaPrimitiveType)
-                .invoke(builder, effectiveTimeout)
+            runCatching {
+                builder.javaClass.getMethod("setAutoShutdownEnabled", Boolean::class.javaPrimitiveType)
+                    .invoke(builder, true)
+                builder.javaClass.getMethod("setShutdownTimeoutMillis", Long::class.javaPrimitiveType)
+                    .invoke(builder, effectiveTimeout)
+            }
 
             val existingElements = extractVendorElements(current).toMutableList()
-            // Remove any prior Apple Hotspot IE (0xDD, OUI 00:17:F2) before re-applying
             existingElements.removeAll { ie ->
                 ie.id == ProtocolConstants.APPLE_VENDOR_IE_ID && isAppleHotspotOUI(ie)
             }
@@ -88,32 +100,75 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
             setVendorMethod.invoke(builder, existingElements)
 
             val updated = builder.build()
-            val setConfigMethod = wifiManager.javaClass.getMethod("setSoftApConfiguration", SoftApConfiguration::class.java)
-            val success = setConfigMethod.invoke(wifiManager, updated) as? Boolean ?: false
+            val success = invokeSetSoftApConfiguration(wifiManager, updated)
             Log.i(TAG, "setAppleHotspotVendorElement(enabled=$enabled, timeout=${effectiveTimeout}ms) -> $success")
             success
         }.onFailure { err ->
-            Log.e(TAG, "Failed to update SoftApConfiguration vendor IE", err)
+            Log.w(TAG, "Apple Vendor IE update skipped/failed: ${rootCauseMsg(err)}")
         }.getOrDefault(false)
+    }
+
+    private fun invokeSetSoftApConfiguration(wifiManager: WifiManager, config: SoftApConfiguration): Boolean {
+        // First try direct IWifiManager binder with explicit "com.android.shell" package name
+        val direct = runCatching {
+            val smClass = Class.forName("android.os.ServiceManager")
+            val binder = smClass.getMethod("getService", String::class.java)
+                .invoke(null, Context.WIFI_SERVICE) as? IBinder ?: return@runCatching null
+            val stubClass = Class.forName("android.net.wifi.IWifiManager\$Stub")
+            val svc = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+            val m = svc.javaClass.getMethod("setSoftApConfiguration", SoftApConfiguration::class.java, String::class.java)
+            m.invoke(svc, config, SHELL_PACKAGE) as? Boolean
+        }.getOrNull()
+        if (direct != null) return direct
+
+        val setConfigMethod = wifiManager.javaClass.getMethod("setSoftApConfiguration", SoftApConfiguration::class.java)
+        return setConfigMethod.invoke(wifiManager, config) as? Boolean ?: false
     }
 
     override fun startHotspot(): Boolean {
         val ctx = resolveContext() ?: return false
-        // Tier 1: TetheringManager#startTethering (AOSP / Pixel / Android 13+)
-        if (startViaTetheringManager(ctx)) return true
-        // Tier 2: WifiManager#startTetheredHotspot (Android 13-16 @SystemApi, reliable on OneUI)
-        if (startViaWifiManagerTetheredHotspot()) return true
+        if (isHotspotActive()) {
+            lastHotspotTier = "already_active"
+            return true
+        }
+        // Tier 1: TetheringManager#startTethering (AOSP / Pixel / OneUI Android 13-17)
+        if (startViaTetheringManager(ctx)) {
+            lastHotspotTier = "TetheringManager"
+            return true
+        }
+        // Tier 2: WifiManager#startTetheredHotspot (Android 13-17 @SystemApi)
+        if (startViaWifiManagerTetheredHotspot()) {
+            lastHotspotTier = "WifiManager.startTetheredHotspot"
+            return true
+        }
         // Tier 3: Samsung OneUI SemWifiManager#setWifiApEnabled
-        if (startViaSamsungSemWifi(ctx, enable = true)) return true
+        if (startViaSamsungSemWifi(ctx, enable = true)) {
+            lastHotspotTier = "SemWifiManager"
+            return true
+        }
         // Tier 4: Legacy ConnectivityManager#startTethering
-        return startViaConnectivityManager(ctx)
+        if (startViaConnectivityManager(ctx)) {
+            lastHotspotTier = "ConnectivityManager"
+            return true
+        }
+        lastHotspotTier = "failed"
+        return false
     }
 
     override fun stopHotspot(): Boolean {
         val ctx = resolveContext() ?: return false
-        if (stopViaTetheringManager(ctx)) return true
-        if (stopViaWifiManagerSoftAp()) return true
-        if (startViaSamsungSemWifi(ctx, enable = false)) return true
+        if (stopViaTetheringManager(ctx)) {
+            lastHotspotTier = "TetheringManager"
+            return true
+        }
+        if (stopViaWifiManagerSoftAp()) {
+            lastHotspotTier = "WifiManager.stopSoftAp"
+            return true
+        }
+        if (startViaSamsungSemWifi(ctx, enable = false)) {
+            lastHotspotTier = "SemWifiManager"
+            return true
+        }
         return stopViaConnectivityManager(ctx)
     }
 
@@ -122,6 +177,8 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
             val wifiManager = getWifiManager() ?: return false
             val method = wifiManager.javaClass.getMethod("isWifiApEnabled")
             method.invoke(wifiManager) as? Boolean ?: false
+        }.onFailure { err ->
+            Log.w(TAG, "isHotspotActive check failed: ${rootCauseMsg(err)}")
         }.getOrDefault(false)
     }
 
@@ -150,19 +207,35 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
                 appleVendorIeEnabled = hasAppleIe
             )
         }.onFailure { err ->
-            Log.e(TAG, "Failed to read SoftApConfiguration credentials", err)
+            Log.e(TAG, "Failed to read SoftApConfiguration credentials: ${rootCauseMsg(err)}")
         }.getOrNull()
     }
 
     override fun registerClipboardListener(callback: IClipboardCallback?) {
         unregisterClipboardListener()
         if (callback == null) return
+        clipboardCallback = callback
+
+        // Preferred path: genuine framework ClipboardManager listener under patched com.android.shell context
+        val cmRegistered = runCatching {
+            val cm = resolveContext()?.getSystemService(ClipboardManager::class.java) ?: return@runCatching false
+            val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                dispatchClipboardTextToCallback()
+            }
+            cm.addPrimaryClipChangedListener(listener)
+            registeredNativeClipListener = listener
+            Log.i(TAG, "Registered background ClipboardManager listener under UID ${Process.myUid()}")
+            true
+        }.onFailure { err ->
+            Log.w(TAG, "ClipboardManager listener fallback: ${rootCauseMsg(err)}")
+        }.getOrDefault(false)
+        if (cmRegistered) return
+
+        // Fallback: direct IClipboard binder listener
         runCatching {
             val iClipboard = getIClipboardService() ?: error("IClipboard binder unavailable")
             clipboardServiceObj = iClipboard
-            clipboardCallback = callback
 
-            val listenerClass = Class.forName(CLIP_LISTENER_DESCRIPTOR)
             val stubClass = Class.forName("${CLIP_LISTENER_DESCRIPTOR}\$Stub")
             val txCode = runCatching {
                 val f = stubClass.getDeclaredField("TRANSACTION_dispatchPrimaryClipChanged")
@@ -192,23 +265,32 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
 
             val args = buildClipboardArgs(addMethod, typedListener, SHELL_PACKAGE)
             addMethod.invoke(iClipboard, *args)
-            Log.i(TAG, "Registered IClipboard listener under UID ${Process.myUid()}")
+            Log.i(TAG, "Registered background IClipboard binder listener under UID ${Process.myUid()}")
         }.onFailure { err ->
-            Log.e(TAG, "Failed to register IClipboard listener", err)
+            Log.e(TAG, "Failed to register IClipboard listener: ${rootCauseMsg(err)}")
         }
     }
 
     override fun unregisterClipboardListener() {
-        val listener = registeredClipListenerBinder ?: return
-        val service = clipboardServiceObj ?: return
-        runCatching {
-            val removeMethod = service.javaClass.methods.firstOrNull {
-                it.name == "removePrimaryClipChangedListener" && it.parameterTypes.isNotEmpty()
-            } ?: return@runCatching
-            val args = buildClipboardArgs(removeMethod, listener, SHELL_PACKAGE)
-            removeMethod.invoke(service, *args)
-        }.onFailure { err ->
-            Log.w(TAG, "Failed to unregister IClipboard listener: ${err.message}")
+        registeredNativeClipListener?.let { nativeListener ->
+            runCatching {
+                resolveContext()?.getSystemService(ClipboardManager::class.java)
+                    ?.removePrimaryClipChangedListener(nativeListener)
+            }
+            registeredNativeClipListener = null
+        }
+        val listener = registeredClipListenerBinder
+        val service = clipboardServiceObj
+        if (listener != null && service != null) {
+            runCatching {
+                val removeMethod = service.javaClass.methods.firstOrNull {
+                    it.name == "removePrimaryClipChangedListener" && it.parameterTypes.isNotEmpty()
+                } ?: return@runCatching
+                val args = buildClipboardArgs(removeMethod, listener, SHELL_PACKAGE)
+                removeMethod.invoke(service, *args)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to unregister IClipboard listener: ${rootCauseMsg(err)}")
+            }
         }
         registeredClipListenerBinder = null
         clipboardCallback = null
@@ -218,7 +300,7 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
         if (text == null) return
         runCatching {
             val iClipboard = getIClipboardService() ?: error("IClipboard binder unavailable")
-            val clipData = ClipData.newPlainText("ContinuityBridge", text)
+            val clipData = ClipData.newPlainText("Continuity", text)
             val setMethod = iClipboard.javaClass.methods.firstOrNull {
                 it.name == "setPrimaryClip" && it.parameterTypes.isNotEmpty()
             } ?: error("setPrimaryClip not found")
@@ -234,36 +316,39 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
                 }
             }
             setMethod.invoke(iClipboard, *args)
-            Log.d(TAG, "Wrote ${text.length} chars to IClipboard as $SHELL_PACKAGE")
+            Log.i(TAG, "Wrote ${text.length} chars to IClipboard as $SHELL_PACKAGE")
         }.onFailure { err ->
-            Log.e(TAG, "Failed to write IClipboard", err)
+            Log.e(TAG, "Failed to write IClipboard: ${rootCauseMsg(err)}")
         }
     }
 
+    fun readPrimaryClipText(): String? = runCatching {
+        val iClipboard = clipboardServiceObj ?: getIClipboardService() ?: return null
+        val getMethod = iClipboard.javaClass.methods.firstOrNull {
+            it.name == "getPrimaryClip" && it.parameterTypes.isNotEmpty()
+        } ?: return null
+
+        val args = arrayOfNulls<Any>(getMethod.parameterTypes.size)
+        getMethod.parameterTypes.forEachIndexed { idx, param ->
+            args[idx] = when {
+                param == String::class.java && idx == 0 -> SHELL_PACKAGE
+                param == String::class.java -> null
+                param == Int::class.javaPrimitiveType -> USER_ID_SYSTEM
+                else -> null
+            }
+        }
+        val clip = getMethod.invoke(iClipboard, *args) as? ClipData ?: return null
+        if (clip.itemCount == 0) return null
+        clip.getItemAt(0)?.text?.toString()?.takeIf { it.isNotEmpty() }
+    }.onFailure { err ->
+        Log.w(TAG, "Error reading primary clip inside UID 2000: ${rootCauseMsg(err)}")
+    }.getOrNull()
+
     private fun dispatchClipboardTextToCallback() {
         val cb = clipboardCallback ?: return
-        runCatching {
-            val iClipboard = clipboardServiceObj ?: getIClipboardService() ?: return
-            val getMethod = iClipboard.javaClass.methods.firstOrNull {
-                it.name == "getPrimaryClip" && it.parameterTypes.isNotEmpty()
-            } ?: return
-
-            val args = arrayOfNulls<Any>(getMethod.parameterTypes.size)
-            getMethod.parameterTypes.forEachIndexed { idx, param ->
-                args[idx] = when {
-                    param == String::class.java && idx == 0 -> SHELL_PACKAGE
-                    param == String::class.java -> null
-                    param == Int::class.javaPrimitiveType -> USER_ID_SYSTEM
-                    else -> null
-                }
-            }
-            val clip = getMethod.invoke(iClipboard, *args) as? ClipData ?: return
-            if (clip.itemCount == 0) return
-            val text = clip.getItemAt(0)?.text?.toString()?.takeIf { it.isNotEmpty() } ?: return
-            cb.onPrimaryClipChanged(text)
-        }.onFailure { err ->
-            Log.w(TAG, "Error reading primary clip inside UID 2000: ${err.message}")
-        }
+        val text = readPrimaryClipText() ?: return
+        runCatching { cb.onPrimaryClipChanged(text) }
+            .onFailure { err -> Log.w(TAG, "Error dispatching clipboard callback: ${rootCauseMsg(err)}") }
     }
 
     private fun startViaTetheringManager(ctx: Context): Boolean = runCatching {
@@ -271,7 +356,6 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
         val requestBuilderCls = Class.forName("android.net.TetheringManager\$TetheringRequest\$Builder")
         val builderCtor: Constructor<*> = requestBuilderCls.getConstructor(Int::class.javaPrimitiveType)
         val builder = builderCtor.newInstance(TETHERING_WIFI)
-        // Skip entitlement check where available
         runCatching {
             requestBuilderCls.getMethod("setShouldShowEntitlementUi", Boolean::class.javaPrimitiveType)
                 .invoke(builder, false)
@@ -306,18 +390,21 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
             .invoke(tm, request, directExecutor, callbackProxy)
 
         latch.await(8, TimeUnit.SECONDS)
-        succeeded.get()
+        val ok = succeeded.get()
+        Log.i(TAG, "Tier 1 TetheringManager#startTethering -> $ok")
+        ok
     }.onFailure { err ->
-        Log.w(TAG, "TetheringManager startTethering failed: ${err.message}")
+        Log.w(TAG, "Tier 1 TetheringManager startTethering failed: ${rootCauseMsg(err)}")
     }.getOrDefault(false)
 
     private fun stopViaTetheringManager(ctx: Context): Boolean = runCatching {
         val tm = ctx.getSystemService("tethering") ?: return false
         tm.javaClass.getMethod("stopTethering", Int::class.javaPrimitiveType)
             .invoke(tm, TETHERING_WIFI)
+        Log.i(TAG, "Tier 1 TetheringManager#stopTethering -> true")
         true
     }.onFailure { err ->
-        Log.w(TAG, "TetheringManager stopTethering failed: ${err.message}")
+        Log.w(TAG, "Tier 1 TetheringManager stopTethering failed: ${rootCauseMsg(err)}")
     }.getOrDefault(false)
 
     private fun startViaConnectivityManager(ctx: Context): Boolean = runCatching {
@@ -330,9 +417,10 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
             cbCls
         )
         method.invoke(cm, TETHERING_WIFI, false, null)
+        Log.i(TAG, "Tier 4 ConnectivityManager#startTethering -> true")
         true
     }.onFailure { err ->
-        Log.e(TAG, "ConnectivityManager startTethering fallback failed: ${err.message}")
+        Log.w(TAG, "Tier 4 ConnectivityManager startTethering failed: ${rootCauseMsg(err)}")
     }.getOrDefault(false)
 
     private fun stopViaConnectivityManager(ctx: Context): Boolean = runCatching {
@@ -341,7 +429,7 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
             .invoke(cm, TETHERING_WIFI)
         true
     }.onFailure { err ->
-        Log.e(TAG, "ConnectivityManager stopTethering fallback failed: ${err.message}")
+        Log.w(TAG, "Tier 4 ConnectivityManager stopTethering failed: ${rootCauseMsg(err)}")
     }.getOrDefault(false)
 
     private fun startViaWifiManagerTetheredHotspot(): Boolean = runCatching {
@@ -349,20 +437,20 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
         val config = getSoftApConfig(wifiManager)
         val method = wifiManager.javaClass.getMethod("startTetheredHotspot", SoftApConfiguration::class.java)
         val ok = method.invoke(wifiManager, config) as? Boolean ?: false
-        Log.i(TAG, "WifiManager#startTetheredHotspot -> $ok")
+        Log.i(TAG, "Tier 2 WifiManager#startTetheredHotspot -> $ok")
         ok
     }.onFailure { err ->
-        Log.w(TAG, "WifiManager#startTetheredHotspot failed: ${err.message}")
+        Log.w(TAG, "Tier 2 WifiManager#startTetheredHotspot failed: ${rootCauseMsg(err)}")
     }.getOrDefault(false)
 
     private fun stopViaWifiManagerSoftAp(): Boolean = runCatching {
         val wifiManager = getWifiManager() ?: return false
         val method = wifiManager.javaClass.getMethod("stopSoftAp")
         val ok = method.invoke(wifiManager) as? Boolean ?: false
-        Log.i(TAG, "WifiManager#stopSoftAp -> $ok")
+        Log.i(TAG, "Tier 2 WifiManager#stopSoftAp -> $ok")
         ok
     }.onFailure { err ->
-        Log.w(TAG, "WifiManager#stopSoftAp failed: ${err.message}")
+        Log.w(TAG, "Tier 2 WifiManager#stopSoftAp failed: ${rootCauseMsg(err)}")
     }.getOrDefault(false)
 
     private fun startViaSamsungSemWifi(ctx: Context, enable: Boolean): Boolean = runCatching {
@@ -374,10 +462,10 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
                 it.parameterTypes[1] == Boolean::class.javaPrimitiveType
         } ?: return false
         val ok = method.invoke(semWifi, config, enable) as? Boolean ?: false
-        Log.i(TAG, "Samsung SemWifiManager#setWifiApEnabled($enable) -> $ok")
+        Log.i(TAG, "Tier 3 Samsung SemWifiManager#setWifiApEnabled($enable) -> $ok")
         ok
     }.onFailure { err ->
-        Log.w(TAG, "Samsung SemWifiManager fallback failed: ${err.message}")
+        Log.w(TAG, "Tier 3 Samsung SemWifiManager failed: ${rootCauseMsg(err)}")
     }.getOrDefault(false)
 
     private fun createAppleHotspotInformationElement(): ScanResult.InformationElement {
@@ -438,18 +526,83 @@ class PrivilegedBridgeService() : IPrivilegedBridge.Stub() {
         return args
     }
 
-    private fun resolveContext(): Context? {
+    fun resolveContext(): Context? {
         systemContext?.let { return it }
         return runCatching {
             val atClass = Class.forName("android.app.ActivityThread")
             val currentAt = atClass.getMethod("currentActivityThread").invoke(null)
                 ?: atClass.getMethod("systemMain").invoke(null)
-            val ctx = atClass.getMethod("getSystemContext").invoke(currentAt) as Context
-            systemContext = ctx
-            ctx
+            val sysCtx = atClass.getMethod("getSystemContext").invoke(currentAt) as Context
+
+            // Under UID 2000 (shell), system services verify AppOps(uid=2000, opPackageName="com.android.shell").
+            // Try createPackageContext first; if unavailable in app_process, patch ContextImpl fields & wrap directly.
+            val pkgCtx = runCatching {
+                sysCtx.createPackageContext(SHELL_PACKAGE, Context.CONTEXT_IGNORE_SECURITY)
+            }.onFailure { err ->
+                Log.d(TAG, "createPackageContext fallback: ${rootCauseMsg(err)}")
+            }.getOrNull()
+
+            val effectiveCtx: Context = if (pkgCtx != null && pkgCtx.opPackageName == SHELL_PACKAGE) {
+                pkgCtx
+            } else {
+                patchContextPackageFields(sysCtx, SHELL_PACKAGE)
+                object : ContextWrapper(sysCtx) {
+                    override fun getPackageName(): String = SHELL_PACKAGE
+                    override fun getOpPackageName(): String = SHELL_PACKAGE
+                    override fun getApplicationContext(): Context = this
+                }
+            }
+            systemContext = effectiveCtx
+            Log.i(TAG, "Resolved privileged context pkg=${effectiveCtx.opPackageName} uid=${Process.myUid()}")
+            effectiveCtx
         }.onFailure { err ->
-            Log.e(TAG, "Unable to resolve system context: ${err.message}")
+            Log.e(TAG, "Unable to resolve privileged context: ${rootCauseMsg(err)}")
         }.getOrNull()
+    }
+
+    private fun patchContextPackageFields(ctx: Context, targetPkg: String) {
+        val attrSource = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                AttributionSource.Builder(Process.myUid())
+                    .setPackageName(targetPkg)
+                    .build()
+            }.getOrNull()
+        } else {
+            null
+        }
+        var clazz: Class<*>? = ctx.javaClass
+        while (clazz != null && clazz != Any::class.java) {
+            for (fieldName in listOf("mBasePackageName", "mOpPackageName")) {
+                runCatching {
+                    val f = clazz.getDeclaredField(fieldName)
+                    f.isAccessible = true
+                    f.set(ctx, targetPkg)
+                }
+            }
+            if (attrSource != null) {
+                runCatching {
+                    val f = clazz.getDeclaredField("mAttributionSource")
+                    f.isAccessible = true
+                    f.set(ctx, attrSource)
+                }
+            }
+            // Clear mServiceCache so TetheringManager & WifiManager recreate with patched opPackageName
+            runCatching {
+                val cacheField = clazz.getDeclaredField("mServiceCache")
+                cacheField.isAccessible = true
+                val cache = cacheField.get(ctx) as? Array<*>
+                if (cache != null) {
+                    @Suppress("UNCHECKED_CAST")
+                    (cache as Array<Any?>).fill(null)
+                }
+            }
+            clazz = clazz.superclass
+        }
+    }
+
+    private fun rootCauseMsg(err: Throwable): String {
+        val cause = (err as? InvocationTargetException)?.targetException ?: err.cause ?: err
+        return "${cause.javaClass.simpleName}: ${cause.message}"
     }
 
     companion object {

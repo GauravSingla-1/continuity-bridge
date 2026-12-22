@@ -28,8 +28,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class LanTransferServer(
     private val pairingSecret: ByteArray?,
+    private val preferHotspotSubnet: () -> Boolean = { false },
     private val onProgress: (Float, String) -> Unit = { _, _ -> },
-    private val onComplete: (String) -> Unit = {}
+    private val onComplete: (String) -> Unit = {},
+    private val onTimeout: (String) -> Unit = {}
 ) {
     data class HandoffOffer(
         val ip: String,
@@ -39,7 +41,8 @@ class LanTransferServer(
         val contentType: String,
         val byteSize: Long,
         val fileName: String,
-        val sha256: ByteArray
+        val sha256: ByteArray,
+        val sessionKey: ByteArray? = null
     ) {
         fun toTlvPayload(): ByteArray =
             TlvCodec.encoder()
@@ -51,6 +54,9 @@ class LanTransferServer(
                 .putUInt64(ProtocolConstants.TlvTag.BYTE_SIZE, byteSize)
                 .putString(ProtocolConstants.TlvTag.FILE_NAME, fileName)
                 .putBytes(ProtocolConstants.TlvTag.SHA256, sha256)
+                .apply {
+                    sessionKey?.let { putBytes(ProtocolConstants.TlvTag.LAN_KEY, it) }
+                }
                 .build()
     }
 
@@ -75,16 +81,13 @@ class LanTransferServer(
 
         val token = CryptoBox.generateTokenHex(32)
         val rawSha256 = CryptoBox.sha256(data)
-        val wireBytes = if (pairingSecret != null && pairingSecret.size == 32) {
-            CryptoBox.encryptAesGcm(
-                key = pairingSecret,
-                plaintext = data,
-                aad = token.toByteArray(StandardCharsets.UTF_8)
-            )
-        } else {
-            data
-        }
-        val encrypted = pairingSecret != null && pairingSecret.size == 32
+        val effectiveKey = pairingSecret?.takeIf { it.size == 32 } ?: CryptoBox.generateSecret()
+        val wireBytes = CryptoBox.encryptAesGcm(
+            key = effectiveKey,
+            plaintext = data,
+            aad = token.toByteArray(StandardCharsets.UTF_8)
+        )
+        val encrypted = true
         val fingerprint = CryptoBox.sha256("continuity-lan:$token:$localIp".toByteArray(StandardCharsets.UTF_8))
 
         val socket = runCatching { ServerSocket(0, 2) }.getOrNull() ?: return null
@@ -93,7 +96,7 @@ class LanTransferServer(
         consumed.set(false)
 
         acceptJob = scope.launch {
-            onProgress(0.05f, "Waiting for Mac to fetch $fileName…")
+            onProgress(0.08f, "Beaming $fileName…")
             while (!socket.isClosed && !consumed.get()) {
                 val client = runCatching { socket.accept() }.getOrNull() ?: break
                 handleClient(client, token, wireBytes, contentType, fileName, CryptoBox.toHex(rawSha256), encrypted)
@@ -104,6 +107,7 @@ class LanTransferServer(
             delay(ProtocolConstants.LAN_SERVER_IDLE_TIMEOUT_MS)
             if (!consumed.get()) {
                 Log.i(TAG, "Ephemeral LAN server idle timeout; tearing down")
+                onTimeout(fileName)
                 stop()
             }
         }
@@ -117,7 +121,8 @@ class LanTransferServer(
             contentType = contentType,
             byteSize = wireBytes.size.toLong(),
             fileName = fileName,
-            sha256 = rawSha256
+            sha256 = rawSha256,
+            sessionKey = effectiveKey
         )
     }
 
@@ -207,7 +212,9 @@ class LanTransferServer(
 
     private fun findLocalIpv4Address(): String? {
         val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
-        var fallback: String? = null
+        val hotspotIps = mutableListOf<String>()
+        val wifiIps = mutableListOf<String>()
+        val otherIps = mutableListOf<String>()
         while (interfaces.hasMoreElements()) {
             val iface = interfaces.nextElement()
             if (!iface.isUp || iface.isLoopback) continue
@@ -215,15 +222,22 @@ class LanTransferServer(
             while (addrs.hasMoreElements()) {
                 val addr = addrs.nextElement()
                 if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    val ip = addr.hostAddress ?: continue
                     val name = iface.name.lowercase()
-                    if (name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("wlan")) {
-                        return addr.hostAddress
+                    when {
+                        name.startsWith("swlan") || name.startsWith("ap") -> hotspotIps.add(ip)
+                        name.startsWith("wlan") -> wifiIps.add(ip)
+                        else -> otherIps.add(ip)
                     }
-                    if (fallback == null) fallback = addr.hostAddress
                 }
             }
         }
-        return fallback
+        val ordered = if (preferHotspotSubnet()) {
+            (hotspotIps + wifiIps + otherIps).distinct()
+        } else {
+            (wifiIps + hotspotIps + otherIps).distinct()
+        }
+        return ordered.takeIf { it.isNotEmpty() }?.joinToString(",")
     }
 
     companion object {

@@ -26,6 +26,14 @@ public enum ProtocolConstants {
     ]
 
     public static let ipcSocketPath = "/tmp/continuity-bridge.sock"
+    public static let wifiNsdServiceType = "_continuitybridge._tcp"
+    public static let wifiDiscoveryUdpPort: UInt16 = 51822
+    public static let wifiDiscoveryProbe = "CONTINUITY_BRIDGE_DISCOVER_V1"
+
+    public enum WireChannel: UInt8, Sendable {
+        case control = 0x01
+        case sync = 0x02
+    }
 
     public enum MsgType: UInt8, Sendable {
         case cmdHotspotOn = 0x01
@@ -77,6 +85,7 @@ public enum ProtocolConstants {
         case fileName = 0x26
         case statusOk = 0x27
         case isCharging = 0x28
+        case lanKey = 0x29
     }
 
     public enum HotspotStateCode: UInt8, Sendable {

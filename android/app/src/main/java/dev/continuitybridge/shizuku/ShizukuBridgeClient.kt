@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import dev.continuitybridge.BuildConfig
@@ -11,16 +12,20 @@ import dev.continuitybridge.core.ShizukuHealth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
+import kotlin.coroutines.resume
 
 /**
- * Manages binding, permissions, and binder-death detection for the Shizuku `PrivilegedBridgeService`.
+ * Manages installation detection, binding, permissions, and binder-death detection
+ * for the Shizuku `PrivilegedBridgeService`.
  */
 class ShizukuBridgeClient(
     private val context: Context,
     private val onBinderDiedCallback: () -> Unit = {}
 ) {
-    private val _health = MutableStateFlow(ShizukuHealth.UNAVAILABLE)
+    private val _health = MutableStateFlow(ShizukuHealth.NOT_INSTALLED)
     val health: StateFlow<ShizukuHealth> = _health.asStateFlow()
 
     @Volatile
@@ -59,8 +64,9 @@ class ShizukuBridgeClient(
     }
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
-        refreshHealth()
-        if (_health.value == ShizukuHealth.READY) {
+        val state = refreshHealth()
+        Log.i(TAG, "Shizuku binder received (health=$state)")
+        if (state == ShizukuHealth.READY) {
             bind()
         }
     }
@@ -68,7 +74,7 @@ class ShizukuBridgeClient(
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         bridge = null
         isBound = false
-        _health.value = ShizukuHealth.UNAVAILABLE
+        _health.value = if (isShizukuInstalled()) ShizukuHealth.UNAVAILABLE else ShizukuHealth.NOT_INSTALLED
         Log.w(TAG, "Shizuku binder died (device reboot or daemon stopped)")
         onBinderDiedCallback()
     }
@@ -98,32 +104,45 @@ class ShizukuBridgeClient(
         Shizuku.removeRequestPermissionResultListener(permissionResultListener)
     }
 
+    fun isShizukuInstalled(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(SHIZUKU_PACKAGE, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0)
+        }
+        true
+    }.getOrDefault(false)
+
     fun refreshHealth(): ShizukuHealth {
         val state = when {
+            !isShizukuInstalled() && !Shizuku.pingBinder() -> ShizukuHealth.NOT_INSTALLED
             !Shizuku.pingBinder() -> ShizukuHealth.UNAVAILABLE
             Shizuku.isPreV11() -> ShizukuHealth.UNAVAILABLE
-            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> ShizukuHealth.READY
+            runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false) ->
+                ShizukuHealth.READY
             else -> ShizukuHealth.PERMISSION_NEEDED
         }
         _health.value = state
         return state
     }
 
-    fun requestPermission() {
-        if (!Shizuku.pingBinder()) {
-            _health.value = ShizukuHealth.UNAVAILABLE
-            return
+    fun requestPermission(): Boolean {
+        val current = refreshHealth()
+        if (current == ShizukuHealth.NOT_INSTALLED || current == ShizukuHealth.UNAVAILABLE) {
+            return false
         }
-        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-            Shizuku.requestPermission(REQUEST_CODE_SHIZUKU)
-        } else {
-            _health.value = ShizukuHealth.READY
-            bind()
+        if (current == ShizukuHealth.PERMISSION_NEEDED) {
+            runCatching { Shizuku.requestPermission(REQUEST_CODE_SHIZUKU) }
+                .onFailure { Log.w(TAG, "Shizuku.requestPermission failed: ${it.message}") }
+            return true
         }
+        bind()
+        return true
     }
 
     fun bind(onReady: ((IPrivilegedBridge?) -> Unit)? = null) {
-        bridge?.takeIf { it.asBinder().pingBinder() }?.let {
+        bridge?.takeIf { runCatching { it.asBinder().pingBinder() }.getOrDefault(false) }?.let {
             onReady?.invoke(it)
             return
         }
@@ -139,6 +158,18 @@ class ShizukuBridgeClient(
         }.onFailure { err ->
             Log.e(TAG, "Failed to bind Shizuku UserService", err)
             notifyWaiters(null)
+        }
+    }
+
+    suspend fun awaitBridge(timeoutMs: Long = 5_000L): IPrivilegedBridge? {
+        getBridgeOrNull()?.let { return it }
+        if (refreshHealth() != ShizukuHealth.READY) return null
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                bind { resolved ->
+                    if (cont.isActive) cont.resume(resolved)
+                }
+            }
         }
     }
 
@@ -161,6 +192,7 @@ class ShizukuBridgeClient(
 
     companion object {
         private const val TAG = "ShizukuBridgeClient"
+        const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         const val REQUEST_CODE_SHIZUKU = 4201
     }
 }

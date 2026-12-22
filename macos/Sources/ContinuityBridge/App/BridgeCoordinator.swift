@@ -1,5 +1,7 @@
+import AppKit
 import Combine
 import ContinuityBridgeCore
+@preconcurrency import CoreBluetooth
 import Darwin
 import Foundation
 import SwiftUI
@@ -10,13 +12,35 @@ public struct BridgeActivity: Identifiable, Sendable {
     public let kind: Kind
     public let title: String
     public let subtitle: String
+    public let copyableText: String?
+    public let fileURL: URL?
     public let timestamp = Date()
+
+    public init(
+        kind: Kind,
+        title: String,
+        subtitle: String,
+        copyableText: String? = nil,
+        fileURL: URL? = nil
+    ) {
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.copyableText = copyableText
+        self.fileURL = fileURL
+    }
 }
 
 @MainActor
 public final class BridgeCoordinator: ObservableObject {
     @Published public var isConnected = false
+    @Published public var wifiConnected = false
+    @Published public var bleConnected = false
+    @Published public var transportLabel = "Standby"
     @Published public var isScanning = false
+    @Published public var bluetoothState: CBManagerState = .unknown
+    @Published public var locationAuthorized = false
+    @Published public var currentWifiSSID: String?
     @Published public var peerName = "No Phone Linked"
     @Published public var batteryPct: Int = 100
     @Published public var isCharging = false
@@ -29,16 +53,30 @@ public final class BridgeCoordinator: ObservableObject {
     @Published public var autoHotspotEnabled = true
     @Published public var launchAtLogin = false
     @Published public var showPreferences = false
+    @Published public var showActivity = false
+    @Published public var hotspotDragProgress: CGFloat = 0
+    @Published public var isDraggingHotspot = false
     @Published public var activities: [BridgeActivity] = []
     @Published public var lastError: String?
+    @Published public var toastMessage: String?
+    @Published public var toastIsError = false
 
     private let localDeviceId: String
     private var stateMachine = HotspotStateMachine(debounceInterval: 5.0)
     private var debounceTask: Task<Void, Never>?
+    private var hotspotTimeoutTask: Task<Void, Never>?
+    private var toastTask: Task<Void, Never>?
+    private var lastWifiAssociated: Bool?
+    private var lastWifiSSID: String?
+    private var lastWifiIPv4: String?
+    private var previousHomeWifiSSID: String?
+    private var lastHotspotRequestAt: Date?
+    private var pendingControlCommand: (msgType: ProtocolConstants.MsgType, payload: Data, queuedAt: Date)?
     private var ipcSource: DispatchSourceRead?
     private var ipcListenFd: Int32 = -1
 
     private var centralManager: CentralManager!
+    private var wifiLinkClient: WifiLinkClient!
     private var wifiMonitor: WiFiMonitor!
     private let hotspotConnector = HotspotAutoConnector()
     private let notifications = NotificationPresenter()
@@ -61,9 +99,9 @@ public final class BridgeCoordinator: ObservableObject {
 
         self.pasteboardMonitor = PasteboardMonitor(localDeviceId: localDeviceId) { [weak self] msgType, payload, preview in
             Task { @MainActor in
-                guard let self, self.clipboardSyncEnabled else { return }
-                self.centralManager.sendSyncPayload(msgType: msgType, payload: payload)
-                self.appendActivity(.clipboard, title: "Sent to Android", subtitle: preview)
+                guard let self, self.clipboardSyncEnabled, self.isConnected else { return }
+                self.sendSyncPayload(msgType: msgType, payload: payload)
+                self.appendActivity(.clipboard, title: "Sent to Galaxy", subtitle: preview, copyableText: preview)
             }
         }
         self.otpInjector = OtpInjector(pasteboardMonitor: pasteboardMonitor, notifications: notifications)
@@ -72,41 +110,122 @@ public final class BridgeCoordinator: ObservableObject {
             Task { @MainActor in self?.handleBleEvent(event) }
         }
 
-        self.wifiMonitor = WiFiMonitor { [weak self] ssid in
-            Task { @MainActor in self?.handleWifiLinkChanged(ssid: ssid) }
+        self.wifiLinkClient = WifiLinkClient { [weak self] event in
+            Task { @MainActor in self?.handleWifiLinkEvent(event) }
+        }
+
+        self.wifiMonitor = WiFiMonitor { [weak self] snapshot in
+            Task { @MainActor in self?.handleWifiSnapshot(snapshot) }
         }
 
         pasteboardMonitor.start()
         wifiMonitor.start()
+        wifiLinkClient.start()
         startIpcServer()
+    }
+
+    public var bluetoothStateLabel: String {
+        switch bluetoothState {
+        case .poweredOn: return "on"
+        case .poweredOff: return "off"
+        case .unauthorized: return "unauthorized"
+        case .unsupported: return "unsupported"
+        case .resetting: return "resetting"
+        default: return "unknown"
+        }
     }
 
     public func toggleHotspot() {
         if case .connectedToHotspot = hotspotState {
             applyStateMachineEvent(.manualToggleOff)
-        } else if case .joiningHotspot = hotspotState {
-            applyStateMachineEvent(.manualToggleOff)
-        } else {
-            applyStateMachineEvent(.manualToggleOn)
+            return
         }
+        if case .joiningHotspot = hotspotState {
+            applyStateMachineEvent(.manualToggleOff)
+            return
+        }
+        if case .requestingHotspot = hotspotState {
+            applyStateMachineEvent(.manualToggleOff)
+            return
+        }
+
+        guard isConnected else {
+            showToast("Galaxy not linked yet — check Bluetooth or Wi-Fi", isError: true)
+            return
+        }
+        applyStateMachineEvent(.manualToggleOn)
+    }
+
+    public func rescanNow() {
+        wifiLinkClient.rescanNow()
+        if bluetoothState == .poweredOn {
+            centralManager.startScanning()
+        }
+        showToast("Looking for Galaxy…")
     }
 
     public func requestStatus() {
-        centralManager.sendControlCommand(msgType: .cmdRequestStatus)
+        sendControlCommand(msgType: .cmdRequestStatus)
     }
 
     public func toggleLaunchAtLogin(_ enabled: Bool) {
         do {
             try launchManager.setEnabled(enabled)
             launchAtLogin = enabled
+            showToast(enabled ? "Will open at login" : "Removed from login items")
         } catch {
             lastError = error.localizedDescription
+            showToast(error.localizedDescription, isError: true)
         }
     }
 
     public func setClipboardSync(_ enabled: Bool) {
         clipboardSyncEnabled = enabled
         pasteboardMonitor.setPaused(!enabled)
+        showToast(enabled ? "Universal Clipboard on" : "Universal Clipboard paused")
+    }
+
+    public func openBluetoothSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    public func requestLocationOrOpenSettings() {
+        let status = wifiMonitor.locationAuthorizationStatus
+        if status == .notDetermined {
+            wifiMonitor.requestLocationPermission()
+            showToast("Approve Location prompt for Wi-Fi SSID")
+        } else {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+                NSWorkspace.shared.open(url)
+            }
+            showToast("Enable ContinuityBridge in Location Services")
+        }
+    }
+
+    public func copyToPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        showToast("Copied to clipboard")
+    }
+
+    public func revealFile(_ url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    public func showToast(_ message: String, isError: Bool = false) {
+        toastTask?.cancel()
+        toastMessage = message
+        toastIsError = isError
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: isError ? 3_200_000_000 : 2_200_000_000)
+            guard !Task.isCancelled else { return }
+            if self.toastMessage == message {
+                self.toastMessage = nil
+                self.toastIsError = false
+            }
+        }
     }
 
     public func statusJSON() -> String {
@@ -120,6 +239,12 @@ public final class BridgeCoordinator: ObservableObject {
         }
         let dict: [String: Any] = [
             "connected": isConnected,
+            "transport": transportLabel,
+            "wifi_link": wifiConnected,
+            "ble_link": bleConnected,
+            "bluetooth": bluetoothStateLabel,
+            "location_authorized": locationAuthorized,
+            "current_wifi_ssid": currentWifiSSID ?? "",
             "peer": peerName,
             "battery": batteryPct,
             "charging": isCharging,
@@ -127,7 +252,10 @@ public final class BridgeCoordinator: ObservableObject {
             "shizuku": shizukuReady,
             "apple_ie": appleIeActive,
             "hotspot": hsLabel,
-            "ssid": hotspotSSID ?? ""
+            "ssid": hotspotSSID ?? "",
+            "clipboard_enabled": clipboardSyncEnabled,
+            "auto_hotspot": autoHotspotEnabled,
+            "last_error": lastError ?? ""
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: dict),
               let str = String(data: data, encoding: .utf8) else {
@@ -136,33 +264,143 @@ public final class BridgeCoordinator: ObservableObject {
         return str
     }
 
+    // MARK: - Unified Transport Send (BLE-First, Apple Continuity Style)
+
+    private func sendControlCommand(msgType: ProtocolConstants.MsgType, payload: Data = Data()) {
+        // BLE stays continuously alive across Wi-Fi <-> Hotspot network transitions (zero zombie TCP risk).
+        // If BLE is mid-rediscovery (e.g. Samsung mcfserver Service Changed), fail over to Wi-Fi immediately if up,
+        // otherwise queue on BLE for automatic flush (~150ms).
+        if bleConnected && centralManager.sendControlCommand(
+            msgType: msgType,
+            payload: payload,
+            queueIfRediscovering: !wifiConnected
+        ) {
+            return
+        }
+        if wifiConnected && wifiLinkClient.sendControlCommand(msgType: msgType, payload: payload) {
+            return
+        }
+        // If both links are momentarily down during a subnet switch, queue Hotspot ON/OFF for immediate flush on reconnect.
+        if msgType == .cmdHotspotOn || msgType == .cmdHotspotOff {
+            pendingControlCommand = (msgType, payload, Date())
+        }
+    }
+
+    private func flushPendingControlCommandIfAny() {
+        guard let pending = pendingControlCommand else { return }
+        pendingControlCommand = nil
+        guard Date().timeIntervalSince(pending.queuedAt) < 8.0 else { return }
+        sendControlCommand(msgType: pending.msgType, payload: pending.payload)
+    }
+
+    private func sendSyncPayload(msgType: ProtocolConstants.MsgType, payload: Data) {
+        if bleConnected && payload.count <= ProtocolConstants.maxBLEPayloadBytes &&
+            centralManager.sendSyncPayload(
+                msgType: msgType,
+                payload: payload,
+                queueIfRediscovering: !wifiConnected
+            ) {
+            return
+        }
+        if wifiConnected {
+            _ = wifiLinkClient.sendSyncPayload(msgType: msgType, payload: payload)
+        }
+    }
+
+    private func recomputeLinkState() {
+        let wasConnected = isConnected
+        isConnected = wifiConnected || bleConnected
+        if wifiConnected && bleConnected {
+            transportLabel = "Wi-Fi + BT"
+        } else if wifiConnected {
+            transportLabel = "Wi-Fi"
+        } else if bleConnected {
+            transportLabel = "Bluetooth"
+        } else {
+            transportLabel = "Standby"
+        }
+
+        if wasConnected && !isConnected {
+            shizukuReady = false
+            debounceTask?.cancel()
+            switch hotspotState {
+            case .debouncing:
+                stateMachine = HotspotStateMachine(debounceInterval: 5.0)
+                hotspotState = .idle
+                hotspotDragProgress = 0
+            case .joiningHotspot, .connectedToHotspot:
+                // Switching from Home Wi-Fi to Galaxy Hotspot intentionally drops the old Wi-Fi TCP socket
+                // for ~1-2s while CoreWLAN associates to swlan0. NEVER cancel HotspotAutoConnector mid-join!
+                break
+            default:
+                break
+            }
+        }
+    }
+
     // MARK: - Event Handlers
+
+    private func handleWifiLinkEvent(_ event: WifiLinkClient.Event) {
+        switch event {
+        case .connected(let name, let host):
+            wifiConnected = true
+            if !name.isEmpty { peerName = name }
+            lastError = nil
+            recomputeLinkState()
+            flushPendingControlCommandIfAny()
+            appendActivity(.system, title: "Connected over Wi-Fi", subtitle: "\(peerName) · \(host)")
+            showToast("Connected to \(peerName)")
+        case .disconnected:
+            wifiConnected = false
+            recomputeLinkState()
+        case .controlEvent(let msg):
+            handleControlEvent(msg)
+        case .syncMessage(let msg):
+            handleSyncMessage(msg)
+        }
+    }
 
     private func handleBleEvent(_ event: CentralManager.LinkEvent) {
         switch event {
+        case .bluetoothState(let state):
+            bluetoothState = state
+            if state != .poweredOn {
+                isScanning = false
+            }
         case .scanning:
             isScanning = true
         case .connected(let name, _):
-            isConnected = true
+            bleConnected = true
             isScanning = false
-            peerName = name
-            appendActivity(.system, title: "Linked to \(name)", subtitle: "Encrypted BLE control plane")
+            if peerName == "No Phone Linked" || !name.isEmpty { peerName = name }
+            lastError = nil
+            recomputeLinkState()
+            appendActivity(.system, title: "Linked via Bluetooth", subtitle: name)
+            if !wifiConnected { showToast("Connected to \(name)") }
         case .disconnected:
-            isConnected = false
-            appendActivity(.system, title: "Phone disconnected", subtitle: "Backoff reconnect scheduled")
+            bleConnected = false
+            recomputeLinkState()
         case .sessionEvent(let sEvent):
             switch sEvent {
             case .ready(let mtu):
-                appendActivity(.system, title: "GATT ready", subtitle: "MTU \(mtu) negotiated")
+                flushPendingControlCommandIfAny()
+                appendActivity(.system, title: "Bluetooth ready", subtitle: "MTU \(mtu)")
             case .rssiUpdated(let value):
                 rssiDbm = value
             case .controlEvent(let msg):
                 handleControlEvent(msg)
             case .syncMessage(let msg):
                 handleSyncMessage(msg)
+            case .writeFailed(let isControl, let msgType, let payload):
+                // Seamless failover to Wi-Fi if BLE GATT handles were invalidated mid-write
+                if wifiConnected {
+                    if isControl {
+                        _ = wifiLinkClient.sendControlCommand(msgType: msgType, payload: payload)
+                    } else {
+                        _ = wifiLinkClient.sendSyncPayload(msgType: msgType, payload: payload)
+                    }
+                }
             }
-        case .bluetoothState:
-            break
         }
     }
 
@@ -177,24 +415,67 @@ public final class BridgeCoordinator: ObservableObject {
             if let sz = TlvCodec.byte(tlvs, .shizukuOk) { shizukuReady = sz == ProtocolConstants.ShizukuStatusCode.ready.rawValue }
             if let ie = TlvCodec.bool(tlvs, .appleIeOk) { appleIeActive = ie }
             if let name = TlvCodec.string(tlvs, .deviceName), !name.isEmpty { peerName = name }
-            if let ssid = TlvCodec.string(tlvs, .ssid) { hotspotSSID = ssid }
+            if let ssid = TlvCodec.string(tlvs, .ssid), !ssid.isEmpty { hotspotSSID = ssid }
+            if let hsRaw = TlvCodec.byte(tlvs, .hotspotState),
+               let hsCode = ProtocolConstants.HotspotStateCode(rawValue: hsRaw) {
+                if hsCode == .off {
+                    switch hotspotState {
+                    case .failed, .connectedToHotspot:
+                        hotspotConnector.cancel()
+                        applyStateMachineEvent(.hotspotStopped)
+                    case .requestingHotspot, .joiningHotspot:
+                        if let reqAt = lastHotspotRequestAt, Date().timeIntervalSince(reqAt) > 6.0 {
+                            hotspotConnector.cancel()
+                            applyStateMachineEvent(.hotspotStopped)
+                        }
+                    default:
+                        break
+                    }
+                } else if hsCode == .active {
+                    let targetSsid = hotspotSSID ?? ""
+                    let onHotspotNet = (!targetSsid.isEmpty && currentWifiSSID == targetSsid)
+                        || (lastWifiIPv4?.hasPrefix("10.") == true)
+                        || (lastWifiIPv4?.hasPrefix("192.168.43.") == true)
+                    if onHotspotNet, !targetSsid.isEmpty {
+                        hotspotConnector.cancel()
+                        if case .connectedToHotspot = hotspotState {
+                            // Already synced
+                        } else {
+                            applyStateMachineEvent(.associationSucceeded(ssid: targetSsid))
+                        }
+                    }
+                }
+            }
 
         case .evtHotspotReady:
+            hotspotTimeoutTask?.cancel()
             let ssid = TlvCodec.string(tlvs, .ssid) ?? hotspotSSID ?? ""
             let pass = TlvCodec.string(tlvs, .passphrase) ?? ""
             hotspotSSID = ssid
             appleIeActive = TlvCodec.bool(tlvs, .appleIeOk) ?? appleIeActive
+            guard !ssid.isEmpty else {
+                showToast("Hotspot is on — save SSID & password in Phone Settings to auto-join")
+                return
+            }
             applyStateMachineEvent(.hotspotReady(ssid: ssid, passphrase: pass))
+            showToast("Joining \(ssid)…")
 
         case .evtHotspotStopped:
+            hotspotTimeoutTask?.cancel()
+            hotspotConnector.cancel()
             applyStateMachineEvent(.hotspotStopped)
-            appendActivity(.hotspot, title: "Hotspot stopped", subtitle: "Power saved")
+            hotspotDragProgress = 0
+            appendActivity(.hotspot, title: "Hotspot off", subtitle: "Power saved")
+            showToast("Hotspot off")
 
         case .evtHotspotError:
-            let reason = TlvCodec.string(tlvs, .errorMsg) ?? "Hotspot failed"
+            hotspotTimeoutTask?.cancel()
+            let reason = TlvCodec.string(tlvs, .errorMsg) ?? "Check your Galaxy phone"
             lastError = reason
             applyStateMachineEvent(.hotspotError(message: reason))
-            appendActivity(.hotspot, title: "Hotspot error", subtitle: reason)
+            hotspotDragProgress = 0
+            appendActivity(.hotspot, title: "Hotspot", subtitle: reason)
+            showToast(reason, isError: false)
 
         default:
             break
@@ -216,9 +497,11 @@ public final class BridgeCoordinator: ObservableObject {
             )
             appendActivity(
                 .clipboard,
-                title: type == .handoffURL ? "URL from Android" : "Clipboard from Android",
-                subtitle: String(text.prefix(80))
+                title: type == .handoffURL ? "URL from Galaxy" : "Clipboard from Galaxy",
+                subtitle: String(text.prefix(80)),
+                copyableText: text
             )
+            showToast(type == .handoffURL ? "URL copied from Galaxy" : "Copied from Galaxy")
 
         case .otpEvent:
             guard let code = TlvCodec.string(tlvs, .otpCode) else { return }
@@ -229,7 +512,8 @@ public final class BridgeCoordinator: ObservableObject {
                 sourceId: TlvCodec.string(tlvs, .sourceId),
                 sha256: tlvs[ProtocolConstants.TlvTag.sha256.rawValue]
             )
-            appendActivity(.otp, title: "OTP \(code) copied", subtitle: "From \(sender) — Cmd+V to paste")
+            appendActivity(.otp, title: "OTP \(code) copied", subtitle: "From \(sender) · Cmd+V", copyableText: code)
+            showToast("OTP \(code) copied · Cmd+V")
 
         case .lanHandoffReq:
             guard let ip = TlvCodec.string(tlvs, .lanIp),
@@ -242,19 +526,29 @@ public final class BridgeCoordinator: ObservableObject {
                 contentType: TlvCodec.string(tlvs, .contentType) ?? "application/octet-stream",
                 byteSize: TlvCodec.uint64(tlvs, .byteSize) ?? 0,
                 fileName: TlvCodec.string(tlvs, .fileName) ?? "transfer.bin",
-                expectedSha256: tlvs[ProtocolConstants.TlvTag.sha256.rawValue]
+                expectedSha256: tlvs[ProtocolConstants.TlvTag.sha256.rawValue],
+                sessionKey: tlvs[ProtocolConstants.TlvTag.lanKey.rawValue]
             )
+            showToast("Receiving \(offer.fileName)…")
             Task {
                 do {
                     let saved = try await lanClient.fetch(offer: offer)
                     var enc = TlvCodec.Encoder()
                     enc.putString(.oneTimeToken, token)
                     enc.putBool(.statusOk, true)
-                    centralManager.sendSyncPayload(msgType: .lanHandoffDone, payload: enc.build())
+                    self.sendSyncPayload(msgType: .lanHandoffDone, payload: enc.build())
                     notifications.showFileSavedBanner(fileName: saved.lastPathComponent)
-                    appendActivity(.file, title: "Saved \(saved.lastPathComponent)", subtitle: "Downloads · Ephemeral LAN closed")
+                    appendActivity(
+                        .file,
+                        title: "Saved \(saved.lastPathComponent)",
+                        subtitle: "Downloads · Click Show",
+                        fileURL: saved
+                    )
+                    showToast("Saved \(saved.lastPathComponent)")
                 } catch {
                     lastError = error.localizedDescription
+                    appendActivity(.file, title: "Transfer failed", subtitle: error.localizedDescription)
+                    showToast("Transfer failed: \(error.localizedDescription)", isError: true)
                 }
             }
 
@@ -263,14 +557,50 @@ public final class BridgeCoordinator: ObservableObject {
         }
     }
 
-    private func handleWifiLinkChanged(ssid: String?) {
-        guard autoHotspotEnabled else { return }
-        applyStateMachineEvent(.wifiLinkChanged(ssid: ssid, now: Date()))
+    private func handleWifiSnapshot(_ snapshot: WiFiMonitor.LinkSnapshot) {
+        let networkChanged = lastWifiAssociated != nil &&
+            (lastWifiAssociated != snapshot.isAssociated
+                || lastWifiSSID != snapshot.ssid
+                || lastWifiIPv4 != snapshot.localIPv4)
+        lastWifiAssociated = snapshot.isAssociated
+        lastWifiSSID = snapshot.ssid
+        lastWifiIPv4 = snapshot.localIPv4
+
+        locationAuthorized = snapshot.locationAuthorized
+        currentWifiSSID = snapshot.ssid
+
+        if networkChanged {
+            wifiLinkClient.handleNetworkChange()
+        }
+
+        if snapshot.isAssociated {
+            if let realSSID = snapshot.ssid, !realSSID.isEmpty {
+                if realSSID != hotspotSSID {
+                    previousHomeWifiSSID = realSSID
+                }
+                applyStateMachineEvent(.wifiLinkChanged(ssid: realSSID, now: Date()))
+            } else {
+                // SSID is nil when macOS Location Services is not yet authorized.
+                // Never clobber an active/joining hotspot state with a synthetic "Wi-Fi" SSID!
+                switch hotspotState {
+                case .joiningHotspot, .connectedToHotspot:
+                    break
+                default:
+                    applyStateMachineEvent(.wifiLinkChanged(ssid: "Wi-Fi", now: Date()))
+                }
+            }
+            return
+        }
+        guard autoHotspotEnabled, bleConnected, snapshot.locationAuthorized else {
+            return
+        }
+        applyStateMachineEvent(.wifiLinkChanged(ssid: nil, now: Date()))
     }
 
     private func applyStateMachineEvent(_ event: HotspotStateMachine.Event) {
         let action = stateMachine.handle(event)
         hotspotState = stateMachine.state
+        syncDragPositionFromState()
 
         switch action {
         case .startDebounce(let seconds):
@@ -278,6 +608,12 @@ public final class BridgeCoordinator: ObservableObject {
             debounceTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
                 guard !Task.isCancelled else { return }
+                guard self.isConnected else {
+                    self.stateMachine = HotspotStateMachine(debounceInterval: 5.0)
+                    self.hotspotState = .idle
+                    self.syncDragPositionFromState()
+                    return
+                }
                 let knownFound = wifiMonitor.hasKnownPreferredNetworkInRange()
                 self.applyStateMachineEvent(.debounceTimerFired(knownNetworkFound: knownFound))
             }
@@ -287,13 +623,25 @@ public final class BridgeCoordinator: ObservableObject {
             debounceTask = nil
 
         case .sendCommandHotspotOn:
+            lastHotspotRequestAt = Date()
             var enc = TlvCodec.Encoder()
             enc.putUInt64(.timeoutMs, ProtocolConstants.defaultHotspotTimeoutMs)
-            centralManager.sendControlCommand(msgType: .cmdHotspotOn, payload: enc.build())
-            appendActivity(.hotspot, title: "Requesting Instant Hotspot", subtitle: "Sent CMD_HOTSPOT_ON via BLE")
+            sendControlCommand(msgType: .cmdHotspotOn, payload: enc.build())
+            appendActivity(.hotspot, title: "Requested Hotspot", subtitle: "Sent to \(peerName)")
+            scheduleHotspotRequestTimeout()
 
         case .sendCommandHotspotOff:
-            centralManager.sendControlCommand(msgType: .cmdHotspotOff)
+            debounceTask?.cancel()
+            hotspotTimeoutTask?.cancel()
+            hotspotConnector.cancel()
+            sendControlCommand(msgType: .cmdHotspotOff)
+            if let home = previousHomeWifiSSID, !home.isEmpty {
+                Task { @MainActor [weak self] in
+                    // Wait briefly for SoftAP teardown + CMD_HOTSPOT_OFF flush, then nudge back to Home Wi-Fi
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    self?.hotspotConnector.preferHomeNetworkIfKnown(previousSSID: home)
+                }
+            }
 
         case .associateToHotspot(let ssid, let passphrase):
             hotspotConnector.connect(ssid: ssid, passphrase: passphrase) { [weak self] result in
@@ -301,10 +649,15 @@ public final class BridgeCoordinator: ObservableObject {
                     switch result {
                     case .success(let joined):
                         self?.applyStateMachineEvent(.associationSucceeded(ssid: joined))
-                        self?.appendActivity(.hotspot, title: "Joined \(joined)", subtitle: "Apple Vendor IE active")
+                        if self?.wifiConnected == false {
+                            self?.wifiLinkClient.handleNetworkChange()
+                        }
+                        self?.appendActivity(.hotspot, title: "Joined \(joined)", subtitle: "Connected to Galaxy Hotspot")
+                        self?.showToast("Joined \(joined)")
                     case .failure(let error):
                         self?.applyStateMachineEvent(.associationFailed(reason: error.localizedDescription))
                         self?.lastError = error.localizedDescription
+                        self?.showToast(error.localizedDescription, isError: true)
                     }
                 }
             }
@@ -314,14 +667,44 @@ public final class BridgeCoordinator: ObservableObject {
         }
     }
 
-    private func appendActivity(_ kind: BridgeActivity.Kind, title: String, subtitle: String) {
-        activities.insert(BridgeActivity(kind: kind, title: title, subtitle: subtitle), at: 0)
+    private func scheduleHotspotRequestTimeout() {
+        hotspotTimeoutTask?.cancel()
+        hotspotTimeoutTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard !Task.isCancelled else { return }
+            if case .requestingHotspot = self.hotspotState {
+                self.applyStateMachineEvent(.hotspotError(message: "Galaxy didn't respond"))
+                self.showToast("Galaxy didn't respond — check Bluetooth link", isError: true)
+            }
+        }
+    }
+
+    private func syncDragPositionFromState() {
+        guard !isDraggingHotspot else { return }
+        switch hotspotState {
+        case .connectedToHotspot: hotspotDragProgress = 1.0
+        case .requestingHotspot, .joiningHotspot: hotspotDragProgress = 0.78
+        default: hotspotDragProgress = 0.0
+        }
+    }
+
+    private func appendActivity(
+        _ kind: BridgeActivity.Kind,
+        title: String,
+        subtitle: String,
+        copyableText: String? = nil,
+        fileURL: URL? = nil
+    ) {
+        activities.insert(
+            BridgeActivity(kind: kind, title: title, subtitle: subtitle, copyableText: copyableText, fileURL: fileURL),
+            at: 0
+        )
         if activities.count > 20 {
             activities.removeLast(activities.count - 20)
         }
     }
 
-    // MARK: - Local Unix Domain Socket IPC for `continuity-bridge` CLI & SketchyBar
+    // MARK: - Local Unix Domain Socket IPC for `continuity-bridge` CLI
 
     private func startIpcServer() {
         let path = ProtocolConstants.ipcSocketPath
@@ -349,16 +732,20 @@ public final class BridgeCoordinator: ObservableObject {
 
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: DispatchQueue.global(qos: .utility))
         source.setEventHandler { [weak self] in
-            guard let self else { return }
-            let client = accept(fd, nil, nil)
-            guard client >= 0 else { return }
+            let clientFd = accept(fd, nil, nil)
+            guard clientFd >= 0 else { return }
             var buf = [UInt8](repeating: 0, count: 256)
-            let n = read(client, &buf, buf.count)
-            let cmd = n > 0 ? String(bytes: buf[0..<n], encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : ""
-            Task { @MainActor in
-                let response = self.handleIpcCommand(cmd)
-                response.withCString { cStr in _ = write(client, cStr, strlen(cStr)) }
-                close(client)
+            let count = read(clientFd, &buf, buf.count)
+            let cmd = count > 0 ? String(bytes: buf[0..<count], encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : ""
+            Task { @MainActor [weak self] in
+                let response = self?.handleIpcCommand(cmd) ?? "{\"error\":\"unavailable\"}"
+                let out = (response + "\n").data(using: .utf8) ?? Data()
+                out.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress {
+                        _ = write(clientFd, base, out.count)
+                    }
+                }
+                close(clientFd)
             }
         }
         source.resume()
@@ -367,19 +754,32 @@ public final class BridgeCoordinator: ObservableObject {
 
     private func handleIpcCommand(_ cmd: String) -> String {
         switch cmd {
+        case "status", "json", "hotspot status":
+            return statusJSON()
         case "hotspot on":
             applyStateMachineEvent(.manualToggleOn)
-            return "ok: hotspot requested\n"
+            return "{\"ok\":true,\"action\":\"hotspot_on\"}"
         case "hotspot off":
             applyStateMachineEvent(.manualToggleOff)
-            return "ok: hotspot stop sent\n"
+            return "{\"ok\":true,\"action\":\"hotspot_off\"}"
+        case "rescan":
+            rescanNow()
+            return "{\"ok\":true,\"action\":\"rescan\"}"
         case "ping":
-            centralManager.sendControlCommand(msgType: .cmdPing)
-            return "ok: ping sent\n"
-        case "hotspot status", "status", "json":
-            return statusJSON() + "\n"
+            var enc = TlvCodec.Encoder()
+            enc.putUInt64(.timestampMs, UInt64(Date().timeIntervalSince1970 * 1000))
+            sendControlCommand(msgType: .cmdPing, payload: enc.build())
+            return "{\"ok\":true,\"connected\":\(isConnected),\"transport\":\"\(transportLabel)\"}"
+        case "wifi-link off":
+            wifiLinkClient.stop()
+            wifiConnected = false
+            recomputeLinkState()
+            return "{\"ok\":true,\"wifi_link\":false,\"transport\":\"\(transportLabel)\"}"
+        case "wifi-link on":
+            wifiLinkClient.start()
+            return "{\"ok\":true,\"wifi_link_started\":true}"
         default:
-            return "unknown command: \(cmd)\n"
+            return "{\"error\":\"unknown_command\"}"
         }
     }
 }

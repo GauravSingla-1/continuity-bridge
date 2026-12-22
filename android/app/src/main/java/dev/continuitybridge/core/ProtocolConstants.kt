@@ -36,6 +36,15 @@ object ProtocolConstants {
     )
     const val DEFAULT_HOTSPOT_TIMEOUT_MS = 180_000L
     const val LAN_SERVER_IDLE_TIMEOUT_MS = 30_000L
+    const val WIFI_NSD_SERVICE_TYPE = "_continuitybridge._tcp."
+    const val WIFI_DISCOVERY_UDP_PORT = 51822
+    const val WIFI_DISCOVERY_PROBE = "CONTINUITY_BRIDGE_DISCOVER_V1"
+
+    // Wire channels for TCP Wi-Fi link
+    object WireChannel {
+        const val CONTROL: Byte = 0x01
+        const val SYNC: Byte = 0x02
+    }
 
     // Message Types
     object MsgType {
@@ -89,6 +98,7 @@ object ProtocolConstants {
         const val FILE_NAME: Byte = 0x26
         const val STATUS_OK: Byte = 0x27
         const val IS_CHARGING: Byte = 0x28
+        const val LAN_KEY: Byte = 0x29
     }
 
     object HotspotStateCode {

@@ -13,6 +13,7 @@ public final class PasteboardMonitor: @unchecked Sendable {
     private var timer: Timer?
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
+    private var activityToken: NSObjectProtocol?
     private var isPaused = false
 
     public init(
@@ -28,12 +29,14 @@ public final class PasteboardMonitor: @unchecked Sendable {
 
     public func start() {
         registerPowerNotifications()
+        beginAwakeActivity()
         startTimer()
     }
 
     public func stop() {
         timer?.invalidate()
         timer = nil
+        endAwakeActivity()
         if let s = sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(s) }
         if let w = wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(w) }
     }
@@ -43,8 +46,10 @@ public final class PasteboardMonitor: @unchecked Sendable {
         if paused {
             timer?.invalidate()
             timer = nil
+            endAwakeActivity()
         } else {
             lastChangeCount = pasteboard.changeCount
+            beginAwakeActivity()
             startTimer()
         }
     }
@@ -64,11 +69,31 @@ public final class PasteboardMonitor: @unchecked Sendable {
         }
     }
 
+    private func beginAwakeActivity() {
+        guard activityToken == nil else { return }
+        // Prevent macOS App Nap from throttling LSUIElement menu-bar clipboard sync to 5-10s while display is awake,
+        // while still allowing full idle system sleep.
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "ContinuityBridge background clipboard and hotspot link"
+        )
+    }
+
+    private func endAwakeActivity() {
+        if let token = activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            activityToken = nil
+        }
+    }
+
     private func startTimer() {
         guard !isPaused, timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
             self?.checkPasteboard()
         }
+        t.tolerance = 0.02
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
     }
 
     private func checkPasteboard() {
@@ -102,9 +127,11 @@ public final class PasteboardMonitor: @unchecked Sendable {
         sleepObserver = nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
             self?.timer?.invalidate()
             self?.timer = nil
+            self?.endAwakeActivity()
         }
         wakeObserver = nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.lastChangeCount = self?.pasteboard.changeCount ?? 0
+            self?.beginAwakeActivity()
             self?.startTimer()
         }
     }

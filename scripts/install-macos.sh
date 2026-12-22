@@ -20,16 +20,36 @@ cp "$BIN_DIR/ContinuityBridge" "$APP_DIR/Contents/MacOS/ContinuityBridge"
 cp "$MACOS_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
 
 echo "▸ Signing bundle with Bluetooth & Location entitlements..."
-codesign --force --deep --sign - \
-  --entitlements "$MACOS_DIR/ContinuityBridge.entitlements" \
-  "$APP_DIR"
-
-echo "▸ Installing continuity-bridge CLI to /usr/local/bin..."
-mkdir -p /usr/local/bin
-if [ -w /usr/local/bin ]; then
-  cp "$BIN_DIR/continuity-bridge" /usr/local/bin/continuity-bridge
+SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|ContinuityBridge/ {print $2; exit}' || true)"
+fi
+if [ -n "$SIGN_IDENTITY" ]; then
+  echo "  Using persistent signing identity: $SIGN_IDENTITY (preserves macOS Bluetooth & Location permissions)"
+  codesign --force --deep --sign "$SIGN_IDENTITY" \
+    --entitlements "$MACOS_DIR/ContinuityBridge.entitlements" \
+    "$APP_DIR"
 else
+  codesign --force --deep --sign - \
+    --entitlements "$MACOS_DIR/ContinuityBridge.entitlements" \
+    "$APP_DIR"
+fi
+
+echo "▸ Installing continuity-bridge CLI..."
+if [ -f /usr/local/bin/continuity-bridge ] && cmp -s "$BIN_DIR/continuity-bridge" /usr/local/bin/continuity-bridge; then
+  echo "  CLI already up to date at /usr/local/bin/continuity-bridge"
+elif [ -w /usr/local/bin ] || [ -w /usr/local/bin/continuity-bridge ]; then
+  mkdir -p /usr/local/bin
+  cp "$BIN_DIR/continuity-bridge" /usr/local/bin/continuity-bridge
+elif sudo -n true 2>/dev/null; then
+  sudo mkdir -p /usr/local/bin
   sudo cp "$BIN_DIR/continuity-bridge" /usr/local/bin/continuity-bridge
+elif [ -f /usr/local/bin/continuity-bridge ]; then
+  echo "  Keeping existing /usr/local/bin/continuity-bridge (run with sudo to overwrite)"
+else
+  mkdir -p "$HOME/.local/bin"
+  cp "$BIN_DIR/continuity-bridge" "$HOME/.local/bin/continuity-bridge"
+  echo "  Installed CLI to $HOME/.local/bin/continuity-bridge"
 fi
 
 echo "▸ Launching ContinuityBridge in your menu bar..."

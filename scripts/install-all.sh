@@ -71,15 +71,16 @@ fi
 echo "▸ Installing APK onto Samsung phone..."
 adb install -r "${APK_PATH}"
 
-echo "▸ Launching ContinuityBridge on your phone..."
+echo "▸ Activating ContinuityBridge built-in silent background engine (zero extra apps)..."
+bash "${INSTALL_DIR}/scripts/start-phone-bridge.sh" dev.continuitybridge.debug
+
+echo "▸ Launching Continuity on your phone..."
 adb shell monkey -p dev.continuitybridge.debug -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "✓ ContinuityBridge is installed on BOTH Mac & Phone!"
-echo "  Next:"
-echo "  1. Pair your Mac & Samsung once in Bluetooth Settings."
-echo "  2. Start Shizuku on your Samsung (Wireless Debugging)."
-echo "  3. In ContinuityBridge on Samsung, tap the sliders icon"
-echo "     (top-right) to grant Shizuku, 2FA, & Unrestricted Battery."
+echo "  Zero extra apps installed. Once Bluetooth-paired once,"
+echo "  you never have to open either app again — Instant Hotspot,"
+echo "  Universal Clipboard, and 2FA work silently in the background."
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

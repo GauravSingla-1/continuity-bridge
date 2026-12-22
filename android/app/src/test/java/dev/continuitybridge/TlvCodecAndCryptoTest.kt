@@ -72,4 +72,42 @@ class TlvCodecAndCryptoTest {
         assertTrue(uri.contains("name=Pixel+9"))
         assertTrue(uri.contains("secret="))
     }
+
+    @Test
+    fun stress200CyclesTlvAndAesGcmAndEmptyChunk() {
+        val chunker = dev.continuitybridge.ble.PacketChunker()
+        val mtus = intArrayOf(23, 64, 185, 247, 512)
+        for (i in 0 until 200) {
+            val key = CryptoBox.generateSecret()
+            val text = "ContinuityAndroidStress_${i}_⚡_${"a".repeat(i % 48)}"
+            val plain = text.toByteArray()
+            val token = CryptoBox.generateTokenHex(16)
+            val cipher = CryptoBox.encryptAesGcm(key, plain, token.toByteArray())
+            val roundTrip = CryptoBox.decryptAesGcm(key, cipher, token.toByteArray())
+            assertArrayEquals(plain, roundTrip)
+
+            val tlv = TlvCodec.encoder()
+                .putString(ProtocolConstants.TlvTag.TEXT, text)
+                .putBytes(ProtocolConstants.TlvTag.LAN_KEY, key)
+                .putBytes(ProtocolConstants.TlvTag.SHA256, CryptoBox.sha256(plain))
+                .build()
+            val frames = chunker.chunk(
+                msgType = ProtocolConstants.MsgType.CLIPBOARD_TEXT,
+                payload = tlv,
+                negotiatedMtu = mtus[i % mtus.size]
+            )
+            var assembled: dev.continuitybridge.ble.ReassembledMessage? = null
+            for (f in frames.reversed()) {
+                assembled = chunker.onFrameReceived(f)
+            }
+            assertEquals(text, TlvCodec.decode(assembled!!.payload).getString(ProtocolConstants.TlvTag.TEXT))
+        }
+
+        // Empty payload (CMD_HOTSPOT_OFF)
+        val emptyFrames = chunker.chunk(ProtocolConstants.MsgType.CMD_HOTSPOT_OFF, ByteArray(0), 512)
+        assertEquals(1, emptyFrames.size)
+        val decodedEmpty = chunker.onFrameReceived(emptyFrames[0])
+        assertEquals(ProtocolConstants.MsgType.CMD_HOTSPOT_OFF, decodedEmpty?.msgType)
+        assertEquals(0, decodedEmpty?.payload?.size)
+    }
 }

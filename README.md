@@ -1,8 +1,8 @@
 # ContinuityBridge
 
-A single, open-source, **BLE-first Android ↔ macOS continuity daemon** bringing Apple-style **Instant Hotspot**, **Universal Clipboard**, **2FA OTP Autofill**, and **On-Demand File Transfer** to non-rooted Android phones (API 33+) and SIP-enabled Macs (macOS 14+).
+A single, open-source, **zero-extra-app Android ↔ macOS continuity daemon** bringing Apple-style **Instant Hotspot**, **Universal Clipboard**, **2FA OTP Autofill**, and **Encrypted LAN File Handoff** to non-rooted Android phones (API 33+) and SIP-enabled Macs (macOS 14+).
 
-> **Target battery impact:** < 1–2% per day. BLE is the always-on encrypted control plane; Wi-Fi/LAN spins up only for payloads > 4 KB and tears down immediately.
+> **No extra apps required:** Works standalone out of the box — **no Shizuku required**, no root, no SIP disable. Always-on **encrypted Bluetooth LE** keeps Instant Hotspot, Clipboard, and 2FA working **even with zero Wi-Fi**, while automatic **local Wi-Fi (Bonjour/NSD + UDP)** adds an instant zero-pairing fast lane whenever both devices share a network.
 
 ---
 
@@ -10,105 +10,71 @@ A single, open-source, **BLE-first Android ↔ macOS continuity daemon** bringin
 ```text
 continuity-bridge/
 ├── protocol/ble_spec.md          # Canonical GATT UUIDs, 6-byte framing, TLV tags, Apple Vendor IE
-├── android/                      # Kotlin 2.2, Jetpack Compose, minSdk 33, targetSdk 36, Shizuku UID 2000
+├── android/                      # Kotlin 2.2, Jetpack Compose, minSdk 33, targetSdk 36
 ├── macos/                        # Swift 6, SwiftPM, macOS 14+ (ContinuityBridgeCore + MenuBar app + CLI)
+├── scripts/                      # One-command macOS & all-in-one installers
 └── docs/architecture.md          # System diagram, battery budget, security model
 ```
 
 ---
 
-## Android Setup (No Root)
-1. **Install Shizuku** on your Android phone (Pixel / Samsung, Android 13+).
-2. Enable **Developer Options → Wireless Debugging**.
-3. Open **Shizuku → Pairing → Start via Wireless Debugging** and pair with the 6-digit code.
-4. Build & install ContinuityBridge:
-   ```bash
-   cd android
-   ./gradlew assembleDebug
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
-   ```
-5. Inside ContinuityBridge:
-   - Grant **Bluetooth & Notifications** permissions.
-   - Tap the **Finish Setup** pill (top-right sliders icon) and complete the 3 guided steps:
-     1. **Shizuku Access** → Grant
-     2. **2FA Code Access** → Allow notification access
-     3. **Unrestricted Battery** → Disable Samsung OneUI Deep Sleep / battery optimization
-   - Tap the **QR icon** to pair with your Mac.
+## Quick Setup (Zero Extra Apps)
 
-> **Samsung Galaxy (OneUI 6/7/8) Note:** ContinuityBridge uses a 4-tier hotspot activation cascade (`TetheringManager` → `WifiManager.startTetheredHotspot` → Samsung `SemWifiManager` → `ConnectivityManager`). If a carrier/driver strips the Apple `0xDD` Vendor IE, Instant Hotspot still triggers and auto-joins on Mac automatically.
-> **After reboot:** Wireless Debugging turns off automatically on Android; ContinuityBridge posts a single actionable notification to relaunch Shizuku.
-
----
-
-## macOS Setup (SIP Enabled, macOS 14+)
-### One-Command Install (Recommended)
+### 1. macOS (SIP Enabled, macOS 14+)
 ```bash
 git clone https://github.com/GauravSingla-1/continuity-bridge.git
 cd continuity-bridge
 ./scripts/install-macos.sh
 ```
-This compiles `ContinuityBridge` (Swift 6 release), creates `/Applications/ContinuityBridge.app` (`LSUIElement = true`), signs it with Bluetooth + Location entitlements, installs the `continuity-bridge` CLI into `/usr/local/bin`, and launches it in your menu bar.
+This builds `ContinuityBridge` (Swift 6 release — works on both full Xcode and standalone CommandLineTools), creates `/Applications/ContinuityBridge.app` (`LSUIElement = true`), signs it with Bluetooth + Location entitlements, installs the `continuity-bridge` CLI into `/usr/local/bin`, and launches it in your menu bar.
+- Approve macOS **Bluetooth** and **Location Services** prompts (Location is required on macOS 14+ for `CoreWLAN` Wi-Fi SSID access).
 
-### Manual Build & Test
+### 2. Android (Samsung Galaxy / Pixel, Android 13–17)
+Install BOTH Mac & Android and activate ContinuityBridge's built-in silent UID 2000 engine (**zero extra apps — no Shizuku needed!**) in one command:
 ```bash
-cd macos
-swift test
-swift build -c release
+./scripts/install-all.sh
+```
+Or install manually:
+```bash
+cd android && ./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+../scripts/start-phone-bridge.sh
 ```
 
-### Signing & Entitlements
-1. Wrap the release binary inside `ContinuityBridge.app/Contents/MacOS/ContinuityBridge` with `macos/Info.plist` (`LSUIElement = true`, no Dock icon).
-2. Sign with the included entitlements (`macos/ContinuityBridge.entitlements`):
-   ```bash
-   codesign --force --options runtime \
-     --entitlements ContinuityBridge.entitlements \
-     --sign "Developer ID Application: YOUR NAME" \
-     ContinuityBridge.app
-   ```
-   Key entitlements:
-   - `com.apple.security.device.bluetooth`
-   - `com.apple.security.network.client`
-   - `com.apple.security.personal-information.location`
-3. **Important macOS 14+ Location Note:** Apple requires Location Services permission for `CoreWLAN` (`interface.ssid()`) to read the current Wi-Fi network name. Grant Location access in **System Settings → Privacy & Security → Location Services** so offline auto-hotspot detection works reliably.
-4. **Auto-start at Login:** Click **Settings → Open at Login** inside the menu bar popover (`SMAppService.mainApp`).
+What `./scripts/start-phone-bridge.sh` sets up automatically (zero manual taps):
+- Grants Bluetooth, Notification, Unrestricted Battery, Notification Listener (`OtpNotificationListener`), and Android 15–17 `RECEIVE_SENSITIVE_NOTIFICATIONS` (for unredacted 2FA SMS OTPs).
+- Starts ContinuityBridge's own built-in `ShellBridgeMain` daemon as UID 2000 (`com.android.shell`) over an authenticated `127.0.0.1` loopback socket (256-bit CSPRNG token delivered via kernel-gated `INTERACT_ACROSS_USERS_FULL` `ContentProvider`).
+- Enables **100% silent, locked-screen Instant Hotspot** (`TetheringManager` + **Apple 802.11 Vendor IE `0xDD`** verified on Samsung Galaxy S25 Ultra / OneUI 9.0 / Android 17) and **background two-way Universal Clipboard** with zero Settings popups and zero third-party apps.
+- Pair your Mac & phone once in **Bluetooth Settings** so Instant Hotspot, Clipboard, and 2FA work anywhere with **zero Wi-Fi**.
+- Tap **Share → Continuity** from Gallery, Chrome, or Files to beam photos/files (> 4 KB) straight into Mac `~/Downloads` over ephemeral AES-256-GCM LAN transfer.
 
-### CLI & SketchyBar Integration
+> **Tip for Mac developers:** If you have a local code-signing certificate in Keychain (e.g., `Apple Development` or a self-signed `ContinuityBridge` cert), `./scripts/install-macos.sh` automatically uses it so macOS preserves Bluetooth & Location permissions across rebuilds.
+
+---
+
+## CLI & SketchyBar Integration
 ```bash
+continuity-bridge status        # Live JSON (transport, ble_link, wifi_link, battery, hotspot, etc.)
 continuity-bridge hotspot on
 continuity-bridge hotspot off
-continuity-bridge hotspot status   # JSON output for SketchyBar / scripts
+continuity-bridge rescan
 continuity-bridge ping
 ```
 
 ---
 
 ## Running Unit Tests
+
 ### Android (JUnit 4)
 ```bash
 cd android
 ./gradlew testDebugUnitTest
 ```
-Covers:
-- `PacketChunkerTest` — single/multi-chunk, out-of-order reassembly, MTU 512/185/64, 5s timeout eviction, 4 KB LAN escalation threshold, malformed frames.
-- `TlvCodecAndCryptoTest` — binary TLV round-trip, truncation guards, AES-256-GCM encryption/decryption & tamper detection, QR URI format.
-- `DedupeCacheTest` — `source_device_id` echo suppression, SHA-256 hit within 5s TTL, expiry.
-- `OtpExtractorTest` — 20+ real SMS/2FA formats and false-positive rejection (currency, phone numbers, dates, order numbers, years).
-- `HotspotConfigTest` — canonical Apple Vendor IE bytes (`0xDD`, `00:17:F2:06:01:01:03:01:00:00`) and GATT UUID prefix check.
+Covers `PacketChunkerTest`, `TlvCodecAndCryptoTest` (incl. 200-cycle crypto/TLV/chunker stress), `DedupeCacheTest`, `OtpExtractorTest`, `HotspotConfigTest`, and `LanTransferServerTest`.
 
-### macOS (XCTest)
+### macOS (Swift Testing — works on both Xcode and standalone CommandLineTools)
 ```bash
 cd macos
 swift test
 ```
-Covers:
-- `PacketChunkerTests`
-- `HotspotStateMachineTests`
-- `TlvAndCryptoTests`
-
----
-
-## Hardware Verification Checklist
-- [ ] **Phase 1 — BLE Link & Instant Hotspot:** Pair Android ↔ Mac via Bluetooth; confirm encrypted GATT link in both UIs; disconnect Mac Wi-Fi and verify 5s debounce triggers `CMD_HOTSPOT_ON`; verify macOS displays the native chain-link Personal Hotspot icon (Apple IE `0xDD`) and auto-joins.
-- [ ] **Phase 2 — Universal Clipboard & 2FA OTP:** Copy text/URL on Android → appears on Mac with no echo back; copy on Mac → appears on Android via Shizuku `IClipboard` while app is backgrounded; send test SMS `"Your verification code is 482910"` → Mac copies `482910` and shows native banner.
-- [ ] **Phase 3 — Ephemeral LAN Transfer (> 4 KB):** Share an image > 4 KB via Air Send on Android → verify `LAN_HANDOFF_REQ` over BLE, AES-256-GCM fetch, SHA-256 match, file saved to `~/Downloads`, and ephemeral server immediately closed.
-- [ ] **Phase 4 — Hardening:** Reboot Android → confirm single actionable Shizuku restart notification; test Mac display sleep/wake pauses `PasteboardMonitor`; verify `continuity-bridge hotspot status` returns JSON.
+Covers `PacketChunkerTests` (incl. 150-cycle multi-MTU + empty control frame tests), `HotspotStateMachineTests` (incl. manual-off suppression & stale-callback guards), and `TlvAndCryptoTests` (incl. 200-cycle AES-256-GCM + `LAN_KEY` TLV stress).

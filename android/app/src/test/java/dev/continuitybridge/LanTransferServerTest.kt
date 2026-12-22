@@ -54,6 +54,10 @@ class LanTransferServerTest {
         assertArrayEquals(payload, decrypted)
         assertArrayEquals(offer.sha256, CryptoBox.sha256(decrypted))
 
+        // 3. TLV payload must embed the 32-byte LAN_KEY for zero-config Mac decryption
+        val decoded = dev.continuitybridge.core.TlvCodec.decode(offer.toTlvPayload())
+        assertArrayEquals(secret, decoded[dev.continuitybridge.core.ProtocolConstants.TlvTag.LAN_KEY])
+
         server.stop()
     }
 }

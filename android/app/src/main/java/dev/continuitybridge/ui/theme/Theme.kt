@@ -11,90 +11,120 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
- * Refined Apple-inspired dark palette: pure quiet backdrop, calm elevated surfaces,
- * hairline dividers, and deliberate semantic accents (System Blue, Green, Amber).
+ * Tactile anodized transceiver palette:
+ * Deep matte surfaces, warm ceramic bone ink, safety-orange setup accent,
+ * and signal-mint live link accent. Zero generic SaaS purple/blue gradients.
  */
 object BridgeColors {
-    val Background = Color(0xFF000000)
-    val Surface = Color(0xFF141416)
-    val SurfaceElevated = Color(0xFF1C1C1F)
-    val Hairline = Color(0x1AFFFFFF)
+    // Adaptive canvas foundations
+    val CanvasStandby = Color(0xFF0C0E11)
+    val CanvasAttention = Color(0xFF15100C)
+    val CanvasLinked = Color(0xFF091712)
+    val CanvasBeaming = Color(0xFF0A2116)
 
-    val Blue = Color(0xFF0A84FF)
-    val Green = Color(0xFF30D158)
-    val Indigo = Color(0xFF5E5CE6)
-    val Amber = Color(0xFFFF9F0A)
-    val Red = Color(0xFFFF453A)
+    // Machined surfaces
+    val Plate = Color(0xFF15181D)
+    val PlateElevated = Color(0xFF1D2229)
+    val TrackRecessed = Color(0xFF0A0C0F)
+    val RimHighlight = Color(0x26FFFFFF)
+    val RimShadow = Color(0x66000000)
+    val Hairline = Color(0x18FFFFFF)
 
-    val TextPrimary = Color(0xFFFFFFFF)
-    val TextSecondary = Color(0xFF98989F)
-    val TextTertiary = Color(0xFF636366)
+    // Confident signal accents
+    val SignalMint = Color(0xFF2CE584)
+    val SignalLime = Color(0xFF56FF9A)
+    val SafetyOrange = Color(0xFFFF7A1A)
+    val SignalCyan = Color(0xFF47C1FF)
+    val SignalRed = Color(0xFFFF4D4F)
+    val Ceramic = Color(0xFFF3F0E8)
+    val CeramicRidge = Color(0xFFD6D1C6)
+
+    // High-contrast ink (WCAG AA+ on every adaptive surface)
+    val InkPrimary = Color(0xFFF5F3EE)
+    val InkSecondary = Color(0xFFA9A69E)
+    val InkTertiary = Color(0xFF6F6D67)
 }
 
-private val AppleDarkScheme = darkColorScheme(
-    primary = BridgeColors.Blue,
-    onPrimary = Color.White,
-    secondary = BridgeColors.Green,
-    onSecondary = Color.Black,
-    tertiary = BridgeColors.Indigo,
-    background = BridgeColors.Background,
-    onBackground = BridgeColors.TextPrimary,
-    surface = BridgeColors.Surface,
-    onSurface = BridgeColors.TextPrimary,
-    surfaceVariant = BridgeColors.SurfaceElevated,
-    onSurfaceVariant = BridgeColors.TextSecondary,
+private val TransceiverDarkScheme = darkColorScheme(
+    primary = BridgeColors.SignalMint,
+    onPrimary = Color(0xFF041A0E),
+    secondary = BridgeColors.SafetyOrange,
+    onSecondary = Color(0xFF1A0B00),
+    tertiary = BridgeColors.SignalCyan,
+    background = BridgeColors.CanvasStandby,
+    onBackground = BridgeColors.InkPrimary,
+    surface = BridgeColors.Plate,
+    onSurface = BridgeColors.InkPrimary,
+    surfaceVariant = BridgeColors.PlateElevated,
+    onSurfaceVariant = BridgeColors.InkSecondary,
     outline = BridgeColors.Hairline,
-    error = BridgeColors.Red
+    error = BridgeColors.SignalRed
 )
 
-private val AppleTypography = Typography(
+private val TransceiverTypography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Black,
+        fontSize = 46.sp,
+        lineHeight = 46.sp,
+        letterSpacing = (-2.0).sp,
+        fontFeatureSettings = "tnum",
+        color = BridgeColors.InkPrimary
+    ),
     headlineLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 26.sp,
-        letterSpacing = (-0.5).sp,
-        color = BridgeColors.TextPrimary
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.6).sp,
+        color = BridgeColors.InkPrimary
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 21.sp,
-        letterSpacing = (-0.3).sp,
-        color = BridgeColors.TextPrimary
+        fontWeight = FontWeight.Bold,
+        fontSize = 20.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.4).sp,
+        color = BridgeColors.InkPrimary
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 15.5.sp,
-        letterSpacing = (-0.15).sp,
-        color = BridgeColors.TextPrimary
+        lineHeight = 20.sp,
+        letterSpacing = (-0.2).sp,
+        color = BridgeColors.InkPrimary
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 13.5.sp,
-        lineHeight = 19.sp,
-        color = BridgeColors.TextSecondary
+        lineHeight = 18.5.sp,
+        color = BridgeColors.InkSecondary
     ),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        color = BridgeColors.TextSecondary
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 11.5.sp,
+        letterSpacing = 0.8.sp,
+        fontFeatureSettings = "tnum",
+        color = BridgeColors.InkSecondary
     ),
     labelSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.5.sp,
-        color = BridgeColors.TextTertiary
+        fontSize = 11.sp,
+        letterSpacing = 0.4.sp,
+        fontFeatureSettings = "tnum",
+        color = BridgeColors.InkTertiary
     )
 )
 
 @Composable
 fun ContinuityBridgeTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = AppleDarkScheme,
-        typography = AppleTypography,
+        colorScheme = TransceiverDarkScheme,
+        typography = TransceiverTypography,
         content = content
     )
 }

@@ -22,6 +22,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -48,6 +49,9 @@ class GattServerManager(
     private val subscribedDevices = ConcurrentHashMap<String, MutableSet<UUID>>()
     private val deviceMtus = ConcurrentHashMap<String, Int>()
     private val cccdValues = ConcurrentHashMap<String, ByteArray>()
+    private val cccdPrefs by lazy {
+        context.getSharedPreferences(CCCD_PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     @Volatile
     private var gattServer: BluetoothGattServer? = null
@@ -70,6 +74,9 @@ class GattServerManager(
                     runCatching { device.createBond() }
                 }
                 connectedDevice = device
+                if (isBonded(device)) {
+                    restorePersistedSubscriptions(device)
+                }
                 val mtu = deviceMtus[device.address] ?: ProtocolConstants.FALLBACK_MTU
                 listener.onLinkStateChanged(BleLinkState.CONNECTED, safeDeviceName(device), device.address, mtu)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -77,6 +84,8 @@ class GattServerManager(
                 deviceMtus.remove(device.address)
                 controlChunker.clear()
                 syncChunker.clear()
+                notifyAckChannel?.trySend(BluetoothGatt.GATT_FAILURE)
+                notifyAckChannel?.close()
                 if (connectedDevice?.address == device.address) {
                     connectedDevice = null
                     listener.onLinkStateChanged(BleLinkState.ADVERTISING, null, null, ProtocolConstants.FALLBACK_MTU)
@@ -135,6 +144,10 @@ class GattServerManager(
                 }
                 Log.w(TAG, "Rejected unbonded write to ${characteristic.uuid} from ${device.address}")
                 return
+            }
+            if (connectedDevice == null) {
+                connectedDevice = device
+                restorePersistedSubscriptions(device)
             }
 
             if (responseNeeded) {
@@ -197,8 +210,16 @@ class GattServerManager(
                     value.contentEquals(BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
                 ) {
                     set.add(charUuid)
+                    persistSubscription(device.address, charUuid, enabled = true)
+                    if (charUuid == ProtocolConstants.CONTROL_EVENT_UUID) {
+                        scope.launch {
+                            kotlinx.coroutines.delay(150)
+                            sendControlEvent(ProtocolConstants.MsgType.EVT_STATUS, listener.getStatusSnapshotPayload())
+                        }
+                    }
                 } else {
                     set.remove(charUuid)
+                    persistSubscription(device.address, charUuid, enabled = false)
                 }
             }
             if (responseNeeded) {
@@ -319,10 +340,10 @@ class GattServerManager(
                 notifyAckChannel = null
                 return false
             }
-            val status = ack.receive()
+            val status = withTimeoutOrNull(3_000L) { ack.receive() }
             notifyAckChannel = null
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.w(TAG, "Notification chunk failed with status=$status")
+                Log.w(TAG, "Notification chunk failed/timed out with status=$status")
                 return false
             }
         }
@@ -347,7 +368,26 @@ class GattServerManager(
     private fun currentMtu(device: BluetoothDevice): Int =
         deviceMtus[device.address] ?: ProtocolConstants.FALLBACK_MTU
 
+    private fun persistSubscription(address: String, charUuid: UUID, enabled: Boolean) {
+        cccdPrefs.edit().putBoolean("$address:$charUuid", enabled).apply()
+    }
+
+    private fun restorePersistedSubscriptions(device: BluetoothDevice) {
+        val set = subscribedDevices.getOrPut(device.address) { ConcurrentHashMap.newKeySet() }
+        for (uuid in listOf(ProtocolConstants.CONTROL_EVENT_UUID, ProtocolConstants.SYNC_TX_UUID)) {
+            val key = "${device.address}:$uuid"
+            if (cccdPrefs.getBoolean(key, false)) {
+                set.add(uuid)
+                cccdValues[key] = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE.copyOf()
+            }
+        }
+        if (set.isNotEmpty()) {
+            Log.i(TAG, "Restored ${set.size} bonded BLE CCCD subscription(s) for ${device.address}")
+        }
+    }
+
     companion object {
         private const val TAG = "GattServerManager"
+        private const val CCCD_PREFS_NAME = "continuity_ble_cccd"
     }
 }

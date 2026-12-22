@@ -23,7 +23,11 @@
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>macOS 14+ requires Location access so CoreWLAN can read your current Wi-Fi SSID and automatically switch to your Android Instant Hotspot when offline.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>ContinuityBridge spins up ephemeral local LAN transfers only for files larger than 4 KB.</string>
+    <string>ContinuityBridge discovers your Galaxy phone on local Wi-Fi and transfers files over an encrypted ephemeral LAN link.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_continuitybridge._tcp</string>
+    </array>
     <key>NSUserNotificationAlertStyle</key>
     <string>banner</string>
 </dict>

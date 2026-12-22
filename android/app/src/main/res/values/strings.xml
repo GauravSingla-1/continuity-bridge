@@ -1,8 +1,10 @@
 <resources>
-    <string name="app_name">ContinuityBridge</string>
-    <string name="otp_listener_label">ContinuityBridge 2FA Sync</string>
+    <string name="app_name">Continuity</string>
+    <string name="otp_listener_label">Continuity 2FA Auto-Fill</string>
+    <string name="hotspot_helper_label">Continuity Hands-Free Hotspot</string>
+    <string name="hotspot_helper_description">Optional helper that flips your Mobile Hotspot switch automatically when your Mac requests Instant Hotspot with no Wi-Fi. Only runs when you trigger Hotspot.</string>
     <string name="channel_bridge_name">Continuity Link</string>
-    <string name="channel_bridge_desc">Silent status notification while linked to your Mac over Bluetooth LE.</string>
-    <string name="channel_alerts_name">Shizuku &amp; Recovery Alerts</string>
-    <string name="channel_alerts_desc">Actionable notifications when Shizuku needs a restart after reboot.</string>
+    <string name="channel_bridge_desc">Silent status notification while linked to your Mac over Bluetooth and Wi-Fi.</string>
+    <string name="channel_alerts_name">Continuity Alerts</string>
+    <string name="channel_alerts_desc">Quick alerts when your Mac requests Mobile Hotspot.</string>
 </resources>

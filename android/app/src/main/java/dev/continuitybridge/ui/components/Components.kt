@@ -1,11 +1,19 @@
 package dev.continuitybridge.ui.components
 
-import android.graphics.Bitmap
+import android.content.Context
+import android.media.AudioManager
+import android.os.Build
+import android.provider.Settings
+import android.view.HapticFeedbackConstants
+import android.view.SoundEffectConstants
+import android.view.View
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -14,348 +22,926 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPasteGo
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LaptopMac
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import dev.continuitybridge.core.ActivityEntry
 import dev.continuitybridge.core.ActivityKind
-import dev.continuitybridge.core.BleLinkState
 import dev.continuitybridge.core.BridgeUiState
-import dev.continuitybridge.core.ShizukuHealth
+import dev.continuitybridge.core.HotspotStatus
+import dev.continuitybridge.core.LinkTransport
 import dev.continuitybridge.ui.theme.BridgeColors
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
-/**
- * Calm, spacious Apple-style device presence ring.
- * Gently breathes when connected or searching — zero technical jargon.
- */
+/** Motion tokens synchronized with tactile-delight-ui/references/motion-recipes.md */
+object MotionTokens {
+    fun <T> snappy() = spring<T>(dampingRatio = 0.72f, stiffness = 500f)
+    fun <T> smooth() = spring<T>(dampingRatio = 0.81f, stiffness = 260f)
+    fun <T> playful() = spring<T>(dampingRatio = 0.45f, stiffness = 400f)
+    fun <T> heavy() = spring<T>(dampingRatio = 0.82f, stiffness = 80f)
+}
+
 @Composable
-fun DevicePresenceHero(
-    linkState: BleLinkState,
-    peerName: String?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+}
+
+class TactileEngine(
+    private val view: View,
+    private val context: Context,
+    var soundEnabled: Boolean
 ) {
-    val haptic = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "heroScale"
-    )
+    private val audioManager: AudioManager? = context.getSystemService(AudioManager::class.java)
 
-    val tint by animateColorAsState(
-        targetValue = when (linkState) {
-            BleLinkState.CONNECTED -> BridgeColors.Green
-            BleLinkState.ADVERTISING, BleLinkState.CONNECTING -> BridgeColors.Blue
-            BleLinkState.ERROR -> BridgeColors.Amber
-            BleLinkState.IDLE -> BridgeColors.TextTertiary
-        },
-        animationSpec = tween(500, easing = FastOutSlowInEasing),
-        label = "heroTint"
-    )
+    fun tick() {
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        playSoftClick()
+    }
 
-    val infinite = rememberInfiniteTransition(label = "breathing")
-    val breathe by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "breathe"
-    )
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(interactionSource = interactionSource, indication = null) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
-            .padding(vertical = 18.dp)
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(132.dp)
-                .scale(scale)
-        ) {
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val coreRadius = size.minDimension * 0.34f
-
-                // Soft breathing aura
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            tint.copy(alpha = 0.24f + breathe * 0.12f),
-                            Color.Transparent
-                        ),
-                        center = center,
-                        radius = size.minDimension * (0.48f + breathe * 0.04f)
-                    ),
-                    radius = size.minDimension * 0.52f,
-                    center = center
-                )
-
-                // Subtle single halo ring
-                if (linkState == BleLinkState.CONNECTED || linkState == BleLinkState.ADVERTISING) {
-                    drawCircle(
-                        color = tint.copy(alpha = 0.22f + breathe * 0.18f),
-                        radius = coreRadius + (6.dp.toPx() + breathe * 6.dp.toPx()),
-                        center = center,
-                        style = Stroke(width = 1.5.dp.toPx())
-                    )
-                }
-
-                // Clean elevated sphere
-                drawCircle(
-                    color = BridgeColors.SurfaceElevated,
-                    radius = coreRadius,
-                    center = center
-                )
-                drawCircle(
-                    color = tint.copy(alpha = 0.45f),
-                    radius = coreRadius,
-                    center = center,
-                    style = Stroke(width = 1.2.dp.toPx())
-                )
-            }
-
-            Icon(
-                imageVector = if (linkState == BleLinkState.CONNECTED) Icons.Rounded.LaptopMac else Icons.Rounded.Link,
-                contentDescription = "Mac connection",
-                tint = tint,
-                modifier = Modifier.size(34.dp)
-            )
+    fun confirm() {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.LONG_PRESS
         }
+        view.performHapticFeedback(code)
+        playSoftClick()
+    }
 
-        Spacer(Modifier.height(10.dp))
-
-        AnimatedContent(
-            targetState = linkState,
-            transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
-            label = "peerLabel"
-        ) { state ->
-            Text(
-                text = when (state) {
-                    BleLinkState.CONNECTED -> peerName ?: "MacBook"
-                    BleLinkState.ADVERTISING -> "Ready for Mac"
-                    BleLinkState.CONNECTING -> "Connecting…"
-                    BleLinkState.ERROR -> "Bluetooth Off"
-                    BleLinkState.IDLE -> "Tap to Connect"
-                },
-                style = MaterialTheme.typography.titleLarge
-            )
+    fun reject() {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.REJECT
+        } else {
+            HapticFeedbackConstants.LONG_PRESS
         }
+        view.performHapticFeedback(code)
+    }
 
-        Spacer(Modifier.height(4.dp))
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(tint)
-            )
-            Text(
-                text = when (linkState) {
-                    BleLinkState.CONNECTED -> "Connected"
-                    BleLinkState.ADVERTISING -> "Discoverable nearby"
-                    BleLinkState.CONNECTING -> "Pairing securely"
-                    BleLinkState.ERROR -> "Enable Bluetooth to link"
-                    BleLinkState.IDLE -> "Not connected"
-                },
-                style = MaterialTheme.typography.bodyMedium
-            )
+    private fun playSoftClick() {
+        if (!soundEnabled) return
+        val ringerMode = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_SILENT
+        if (ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+            audioManager?.playSoundEffect(SoundEffectConstants.CLICK, 0.35f)
         }
     }
 }
 
-/**
- * Clean Apple-style grouped surface card with soft rounded corners.
- */
 @Composable
-fun GroupedCard(
+fun rememberTactileEngine(soundEnabled: Boolean): TactileEngine {
+    val view = LocalView.current
+    val context = LocalContext.current
+    val engine = remember(view, context) { TactileEngine(view, context, soundEnabled) }
+    engine.soundEnabled = soundEnabled
+    return engine
+}
+
+@Composable
+fun RollingMetricText(
+    text: String,
+    style: TextStyle,
+    color: Color = BridgeColors.InkPrimary,
+    reducedMotion: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        text.forEachIndexed { idx, ch ->
+            AnimatedContent(
+                targetState = ch,
+                transitionSpec = {
+                    if (reducedMotion) {
+                        fadeIn(tween(160)) togetherWith fadeOut(tween(160))
+                    } else {
+                        (slideInVertically(MotionTokens.smooth()) { it / 2 } + fadeIn(tween(160))) togetherWith
+                            (slideOutVertically(MotionTokens.smooth()) { -it / 2 } + fadeOut(tween(140)))
+                    }
+                },
+                label = "digit_$idx"
+            ) { c ->
+                Text(
+                    text = c.toString(),
+                    style = style.copy(fontFeatureSettings = "tnum"),
+                    color = color
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun MachinedPlate(
     modifier: Modifier = Modifier,
+    accentBorder: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val shape = RoundedCornerShape(24.dp)
+    val rimBrush = Brush.linearGradient(
+        colors = listOf(
+            accentBorder?.copy(alpha = 0.55f) ?: BridgeColors.RimHighlight,
+            Color.Transparent,
+            BridgeColors.RimShadow
+        ),
+        start = Offset(0f, 0f),
+        end = Offset(600f, 600f)
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(BridgeColors.Surface),
+            .clip(shape)
+            .background(BridgeColors.Plate)
+            .border(width = 1.dp, brush = rimBrush, shape = shape),
         content = content
     )
 }
 
 /**
- * Standard Apple Settings-style icon badge (colored rounded square + white glyph).
+ * Calm, tactile Hero Transceiver Deck — zero jargon, oversized status,
+ * live Wi-Fi / Bluetooth connection badge, and draggable magnetic puck.
  */
 @Composable
-fun AppIconBadge(
-    icon: ImageVector,
-    color: Color,
+fun TransceiverHeroDeck(
+    state: BridgeUiState,
+    accent: Color,
+    reducedMotion: Boolean,
+    tactile: TactileEngine,
+    onPulseBeacon: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        contentAlignment = Alignment.Center,
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isActiveOnScreen = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+
+    val puckOffsetX = remember { Animatable(0f) }
+    val puckOffsetY = remember { Animatable(0f) }
+    var isHolding by remember { mutableStateOf(false) }
+
+    val pressScale by animateFloatAsState(
+        targetValue = if (isHolding) 0.94f else 1f,
+        animationSpec = MotionTokens.snappy(),
+        label = "puckScale"
+    )
+
+    val waveProgress = if (!reducedMotion && isActiveOnScreen) {
+        val infinite = rememberInfiniteTransition(label = "rfWave")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2500, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "wave"
+        ).value
+    } else {
+        0.35f
+    }
+
+    val heroWord = when {
+        state.hotspotStatus == HotspotStatus.ACTIVE -> "BEAMING"
+        state.isConnected -> "LINKED"
+        else -> "READY"
+    }
+
+    val transportLabel = when (state.transport) {
+        LinkTransport.WIFI -> "WI-FI"
+        LinkTransport.BLE -> "BLUETOOTH"
+        LinkTransport.WIFI_AND_BLE -> "WI-FI + BT"
+        LinkTransport.NONE -> "WAITING FOR MAC"
+    }
+
+    val subline = when {
+        state.hotspotStatus == HotspotStatus.ACTIVE ->
+            "Sharing internet${state.hotspotSsid?.let { " · $it" } ?: ""}"
+        state.isConnected ->
+            "Connected to ${state.peerName ?: "your Mac"}"
+        state.localWifiIp != null ->
+            "Keep your Mac nearby with Bluetooth or Wi-Fi on"
+        else ->
+            "Turn on Bluetooth or Wi-Fi to link your Mac"
+    }
+
+    MachinedPlate(
+        accentBorder = accent.copy(alpha = 0.45f),
         modifier = modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(color)
     ) {
-        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 18.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(accent)
+                    )
+                    Text(
+                        text = transportLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accent
+                    )
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                AnimatedContent(
+                    targetState = heroWord,
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                    label = "heroStatus"
+                ) { word ->
+                    Text(
+                        text = word,
+                        style = MaterialTheme.typography.displayLarge,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                Text(
+                    text = subline,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2
+                )
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TelemetryBadge(
+                        label = if (state.isCharging) "CHARGING" else "BATTERY",
+                        value = "${state.batteryPct}%",
+                        reducedMotion = reducedMotion
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(10.dp))
+
+            val maxDragPx = with(density) { 18.dp.toPx() }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(102.dp)
+                    .semantics {
+                        contentDescription = "Connection puck. Tap or drag to refresh connection to Mac."
+                        role = Role.Button
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onPress = {
+                                isHolding = true
+                                tactile.tick()
+                                tryAwaitRelease()
+                                isHolding = false
+                                tactile.confirm()
+                                onPulseBeacon()
+                            }
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = {
+                                isHolding = true
+                                tactile.tick()
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val nx = puckOffsetX.value + dragAmount.x
+                                val ny = puckOffsetY.value + dragAmount.y
+                                val dist = hypot(nx.toDouble(), ny.toDouble()).toFloat()
+                                val clampedScale = if (dist > maxDragPx) maxDragPx / dist else 1f
+                                scope.launch {
+                                    puckOffsetX.snapTo(nx * clampedScale)
+                                    puckOffsetY.snapTo(ny * clampedScale)
+                                }
+                            },
+                            onDragEnd = {
+                                isHolding = false
+                                tactile.confirm()
+                                onPulseBeacon()
+                                scope.launch { puckOffsetX.animateTo(0f, MotionTokens.heavy()) }
+                                scope.launch { puckOffsetY.animateTo(0f, MotionTokens.heavy()) }
+                            },
+                            onDragCancel = {
+                                isHolding = false
+                                scope.launch { puckOffsetX.animateTo(0f, MotionTokens.heavy()) }
+                                scope.launch { puckOffsetY.animateTo(0f, MotionTokens.heavy()) }
+                            }
+                        )
+                    }
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val baseR = size.minDimension * 0.30f
+                    val rippleR = baseR + waveProgress * (size.minDimension * 0.21f)
+                    drawCircle(
+                        color = accent.copy(alpha = (1f - waveProgress) * 0.42f),
+                        radius = rippleR,
+                        center = center,
+                        style = Stroke(width = 1.5.dp.toPx())
+                    )
+                    drawCircle(
+                        color = BridgeColors.TrackRecessed,
+                        radius = size.minDimension * 0.42f,
+                        center = center
+                    )
+                    drawCircle(
+                        color = accent.copy(alpha = 0.28f),
+                        radius = size.minDimension * 0.42f,
+                        center = center,
+                        style = Stroke(width = 1.dp.toPx())
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .offset {
+                            if (reducedMotion) IntOffset.Zero
+                            else IntOffset(puckOffsetX.value.roundToInt(), puckOffsetY.value.roundToInt())
+                        }
+                        .scale(if (reducedMotion) 1f else pressScale)
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(Color(0xFF2B313B), Color(0xFF171A20)),
+                                start = Offset(0f, 0f),
+                                end = Offset(120f, 120f)
+                            )
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            brush = Brush.linearGradient(
+                                listOf(accent.copy(alpha = 0.85f), Color.White.copy(alpha = 0.12f))
+                            ),
+                            shape = CircleShape
+                        )
+                ) {
+                    Icon(
+                        imageVector = if (state.isConnected) Icons.Rounded.LaptopMac else Icons.Rounded.Wifi,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-fun ToggleControlRow(
-    icon: ImageVector,
-    iconBg: Color,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    enabled: Boolean = true,
-    onCheckedChange: (Boolean) -> Unit
+private fun TelemetryBadge(
+    label: String,
+    value: String,
+    valueColor: Color = BridgeColors.InkPrimary,
+    reducedMotion: Boolean
 ) {
-    val haptic = LocalHapticFeedback.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCheckedChange(!checked)
-            }
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(BridgeColors.TrackRecessed)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
-        AppIconBadge(icon = icon, color = iconBg)
-        Spacer(Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Spacer(Modifier.width(10.dp))
-        Switch(
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCheckedChange(it)
-            },
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = BridgeColors.Green,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color(0xFF39393D),
-                uncheckedBorderColor = Color.Transparent,
-                checkedBorderColor = Color.Transparent
-            )
+        Text(label, style = MaterialTheme.typography.labelSmall, color = BridgeColors.InkTertiary)
+        RollingMetricText(
+            text = value,
+            style = MaterialTheme.typography.labelMedium,
+            color = valueColor,
+            reducedMotion = reducedMotion
         )
     }
 }
 
+/**
+ * Zero-extra-app Slide-to-Beam Instant Hotspot physical latch.
+ * Works immediately without Shizuku: opens Samsung Hotspot or toggles directly if privileged.
+ */
 @Composable
-fun ActionRow(
+fun SlideToBeamHotspotLatch(
+    status: HotspotStatus,
+    ssid: String?,
+    readyForSilentControl: Boolean,
+    reducedMotion: Boolean,
+    tactile: TactileEngine,
+    onToggleHotspot: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+
+    val isOn = status == HotspotStatus.ACTIVE
+    val isBusy = status == HotspotStatus.STARTING || status == HotspotStatus.STOPPING
+
+    val targetFraction = when (status) {
+        HotspotStatus.ACTIVE -> 1f
+        HotspotStatus.STARTING -> 0.80f
+        HotspotStatus.STOPPING -> 0.25f
+        else -> 0f
+    }
+    val progress = remember { Animatable(targetFraction) }
+    var lastDetent by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(targetFraction) {
+        if (reducedMotion) {
+            progress.snapTo(targetFraction)
+        } else {
+            progress.animateTo(targetFraction, MotionTokens.heavy())
+        }
+    }
+
+    val trackGlow by animateColorAsState(
+        targetValue = if (isOn) BridgeColors.SignalMint else BridgeColors.SignalMint.copy(alpha = 0.72f),
+        animationSpec = tween(420),
+        label = "latchGlow"
+    )
+
+    val subtitle = when (status) {
+        HotspotStatus.ACTIVE -> "${ssid ?: "Hotspot active"} · Mac connected automatically"
+        HotspotStatus.STARTING -> "Activating silently…"
+        HotspotStatus.STOPPING -> "Turning off…"
+        HotspotStatus.ERROR -> "Reconnect phone to Mac installer once to activate"
+        HotspotStatus.OFF -> if (readyForSilentControl) "Ready · Mac can connect even while locked" else "Slide or control from Mac menu bar"
+    }
+
+    MachinedPlate(
+        accentBorder = if (isOn) BridgeColors.SignalMint else null,
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isOn) BridgeColors.SignalMint else BridgeColors.PlateElevated)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WifiTethering,
+                        contentDescription = null,
+                        tint = if (isOn) Color(0xFF041A0E) else BridgeColors.SignalMint,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Instant Hotspot", style = MaterialTheme.typography.titleMedium)
+                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(BridgeColors.TrackRecessed)
+                    .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
+                    .semantics {
+                        contentDescription = if (isOn) "Hotspot on. Slide or tap to turn off." else "Hotspot off. Slide or tap to share internet."
+                        role = Role.Switch
+                    }
+                    .clickable(enabled = !isBusy) {
+                        tactile.confirm()
+                        onToggleHotspot()
+                    }
+            ) {
+                val thumbWidthDp = 74.dp
+                val padDp = 5.dp
+                val maxTravelPx = with(density) { (maxWidth - thumbWidthDp - padDp * 2).toPx().coerceAtLeast(1f) }
+                val fillFraction = progress.value.coerceIn(0f, 1f)
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val fillW = (size.width * (0.14f + fillFraction * 0.86f)).coerceAtMost(size.width)
+                    if (fillFraction > 0.02f) {
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    trackGlow.copy(alpha = 0.62f + fillFraction * 0.24f),
+                                    trackGlow.copy(alpha = 0.80f + fillFraction * 0.18f)
+                                )
+                            ),
+                            topLeft = Offset.Zero,
+                            size = Size(fillW, size.height),
+                            cornerRadius = CornerRadius(18.dp.toPx())
+                        )
+                    }
+                    for (i in 1..7) {
+                        val x = size.width * (i / 8f)
+                        drawLine(
+                            color = Color.White.copy(alpha = if (i / 8f <= fillFraction) 0.24f else 0.08f),
+                            start = Offset(x, size.height * 0.35f),
+                            end = Offset(x, size.height * 0.65f),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                    }
+                }
+
+                val labelOnLeft = isOn || status == HotspotStatus.STARTING
+                Text(
+                    text = when {
+                        isBusy -> if (status == HotspotStatus.STARTING) "TURNING ON…" else "TURNING OFF…"
+                        isOn -> "ACTIVE · SLIDE OFF"
+                        else -> "SLIDE TO SHARE →"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (labelOnLeft) Color(0xFF041A0E) else BridgeColors.InkSecondary,
+                    modifier = Modifier
+                        .align(if (labelOnLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                        .padding(horizontal = 20.dp)
+                )
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(padDp)
+                        .offset { IntOffset((progress.value.coerceIn(0f, 1f) * maxTravelPx).roundToInt(), 0) }
+                        .width(thumbWidthDp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Brush.verticalGradient(listOf(BridgeColors.Ceramic, BridgeColors.CeramicRidge)))
+                        .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                        .pointerInput(isOn, isBusy, maxTravelPx) {
+                            if (isBusy) return@pointerInput
+                            val tracker = VelocityTracker()
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    tracker.resetTracking()
+                                    lastDetent = (progress.value * 4).roundToInt()
+                                    tactile.tick()
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    tracker.addPosition(change.uptimeMillis, change.position)
+                                    val next = (progress.value + dragAmount / maxTravelPx).coerceIn(0f, 1f)
+                                    val detent = (next * 4).roundToInt()
+                                    if (detent != lastDetent) {
+                                        lastDetent = detent
+                                        tactile.tick()
+                                    }
+                                    scope.launch { progress.snapTo(next) }
+                                },
+                                onDragEnd = {
+                                    val vx = tracker.calculateVelocity().x
+                                    val projected = (progress.value + (vx * 0.14f) / maxTravelPx).coerceIn(0f, 1f)
+                                    val wantOn = projected >= 0.5f
+                                    if (wantOn != isOn) {
+                                        tactile.confirm()
+                                        scope.launch { progress.animateTo(if (wantOn) 1f else 0f, MotionTokens.heavy()) }
+                                        onToggleHotspot()
+                                    } else {
+                                        scope.launch { progress.animateTo(if (isOn) 1f else 0f, MotionTokens.heavy()) }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch { progress.animateTo(if (isOn) 1f else 0f, MotionTokens.heavy()) }
+                                }
+                            )
+                        }
+                ) {
+                    Canvas(modifier = Modifier.size(width = 28.dp, height = 22.dp)) {
+                        val count = 4
+                        val spacing = size.width / (count - 1)
+                        for (i in 0 until count) {
+                            val x = i * spacing
+                            drawLine(Color(0xFF8C877C), Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+                            drawLine(Color.White.copy(alpha = 0.85f), Offset(x + 1.5.dp.toPx(), 0f), Offset(x + 1.5.dp.toPx(), size.height), 1.dp.toPx())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TactileToggleRow(
     icon: ImageVector,
-    iconBg: Color,
+    iconTint: Color,
     title: String,
     subtitle: String,
-    onClick: () -> Unit
+    checked: Boolean,
+    tactile: TactileEngine,
+    trailingActionLabel: String? = null,
+    onTrailingAction: (() -> Unit)? = null,
+    onCheckedChange: (Boolean) -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
+    val thumbProgress by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = MotionTokens.snappy(),
+        label = "pillThumb"
+    )
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) BridgeColors.SignalMint else BridgeColors.TrackRecessed,
+        animationSpec = tween(240),
+        label = "pillTrack"
+    )
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
+                tactile.tick()
+                onCheckedChange(!checked)
             }
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        AppIconBadge(icon = icon, color = iconBg)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(iconTint.copy(alpha = 0.16f))
+        ) {
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(19.dp))
+        }
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
         }
-        Icon(
-            imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = null,
-            tint = BridgeColors.TextTertiary,
-            modifier = Modifier.size(20.dp)
-        )
+        if (trailingActionLabel != null && onTrailingAction != null) {
+            Spacer(Modifier.width(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(BridgeColors.SignalCyan.copy(alpha = 0.16f))
+                    .clickable {
+                        tactile.confirm()
+                        onTrailingAction()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, tint = BridgeColors.SignalCyan, modifier = Modifier.size(13.dp))
+                Text(trailingActionLabel, style = MaterialTheme.typography.labelMedium, color = BridgeColors.SignalCyan)
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .size(width = 50.dp, height = 28.dp)
+                .clip(CircleShape)
+                .background(trackColor)
+                .border(1.dp, Color.White.copy(alpha = if (checked) 0.2f else 0.1f), CircleShape)
+                .padding(3.dp)
+        ) {
+            val density = LocalDensity.current
+            val travelPx = with(density) { 22.dp.toPx() }
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset((thumbProgress * travelPx).roundToInt(), 0) }
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(BridgeColors.Ceramic)
+            )
+        }
+    }
+}
+
+@Composable
+fun BeamFileCard(
+    progress: Float?,
+    label: String?,
+    connected: Boolean,
+    reducedMotion: Boolean,
+    tactile: TactileEngine,
+    onClick: () -> Unit
+) {
+    val isTransferring = progress != null && label != null
+    val angle = if (isTransferring && !reducedMotion) {
+        val inf = rememberInfiniteTransition(label = "beamGlow")
+        inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing)),
+            label = "beamAngle"
+        ).value
+    } else {
+        0f
+    }
+
+    val shape = RoundedCornerShape(24.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .then(
+                if (isTransferring) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        rotate(angle) {
+                            drawRoundRect(
+                                brush = Brush.sweepGradient(
+                                    listOf(
+                                        BridgeColors.SignalMint,
+                                        BridgeColors.SignalCyan,
+                                        BridgeColors.SafetyOrange,
+                                        BridgeColors.SignalMint
+                                    )
+                                ),
+                                cornerRadius = CornerRadius(24.dp.toPx()),
+                                style = Stroke(width = 2.5.dp.toPx())
+                            )
+                        }
+                    }
+                } else {
+                    Modifier.border(1.dp, BridgeColors.RimHighlight, shape)
+                }
+            )
+            .background(BridgeColors.Plate)
+            .clickable {
+                tactile.confirm()
+                onClick()
+            }
+            .padding(16.dp)
+    ) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(BridgeColors.SignalCyan.copy(alpha = 0.16f))
+                ) {
+                    Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = BridgeColors.SignalCyan, modifier = Modifier.size(20.dp))
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isTransferring) label.orEmpty() else "Send Photo or File",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = when {
+                            isTransferring -> "Saving straight to Mac Downloads"
+                            connected -> "Encrypted handoff to Mac · also in Share menu"
+                            else -> "Link Mac to beam photos and files"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2
+                    )
+                }
+                if (isTransferring) {
+                    RollingMetricText(
+                        text = "${((progress ?: 0f) * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = BridgeColors.SignalCyan,
+                        reducedMotion = reducedMotion
+                    )
+                } else {
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = BridgeColors.InkTertiary, modifier = Modifier.size(20.dp))
+                }
+            }
+
+            if (isTransferring) {
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape)
+                        .background(BridgeColors.TrackRecessed)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth((progress ?: 0f).coerceIn(0.05f, 1f))
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(Brush.horizontalGradient(listOf(BridgeColors.SignalCyan, BridgeColors.SignalMint)))
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -363,140 +949,156 @@ fun ActionRow(
 fun RowHairline() {
     HorizontalDivider(
         color = BridgeColors.Hairline,
-        thickness = 0.7.dp,
-        modifier = Modifier.padding(start = 64.dp)
+        thickness = 0.8.dp,
+        modifier = Modifier.padding(start = 66.dp, end = 16.dp)
     )
 }
 
 @Composable
-fun SetupPromptPill(
-    remainingCount: Int,
-    onClick: () -> Unit
+fun FloatingRewardToast(
+    message: String?,
+    isError: Boolean,
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(BridgeColors.Amber.copy(alpha = 0.14f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp)
+    AnimatedVisibility(
+        visible = message != null,
+        enter = if (reducedMotion) fadeIn(tween(160)) else slideInVertically(MotionTokens.snappy()) { it } + fadeIn(tween(160)),
+        exit = if (reducedMotion) fadeOut(tween(160)) else slideOutVertically(MotionTokens.snappy()) { it / 2 } + fadeOut(tween(160)),
+        modifier = modifier
     ) {
-        Box(
+        val accent = if (isError) BridgeColors.SafetyOrange else BridgeColors.SignalMint
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
-                .size(8.dp)
                 .clip(CircleShape)
-                .background(BridgeColors.Amber)
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text("Finish Setup", style = MaterialTheme.typography.titleMedium, color = BridgeColors.TextPrimary)
+                .background(Color(0xF2111418))
+                .border(1.dp, accent.copy(alpha = 0.5f), CircleShape)
+                .padding(horizontal = 16.dp, vertical = 11.dp)
+        ) {
+            Icon(
+                imageVector = if (isError) Icons.Rounded.ErrorOutline else Icons.Rounded.Check,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(16.dp)
+            )
             Text(
-                "$remainingCount quick ${if (remainingCount == 1) "step" else "steps"} to enable Hotspot & 2FA",
+                text = message.orEmpty(),
                 style = MaterialTheme.typography.bodyMedium,
-                color = BridgeColors.Amber.copy(alpha = 0.9f)
+                color = BridgeColors.InkPrimary,
+                maxLines = 2
             )
         }
-        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = BridgeColors.Amber)
     }
 }
 
-@Composable
-fun TransferProgressBanner(progress: Float, label: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(BridgeColors.SurfaceElevated)
-            .padding(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = BridgeColors.Blue, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${(progress * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = BridgeColors.Blue)
-        }
-        Spacer(Modifier.height(8.dp))
-        LinearProgressIndicator(
-            progress = { progress.coerceIn(0f, 1f) },
-            color = BridgeColors.Blue,
-            trackColor = Color(0xFF2C2C2E),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(5.dp)
-                .clip(RoundedCornerShape(3.dp))
-        )
-    }
-}
-
+/**
+ * Clean Settings sheet — zero extra apps, zero password typing, zero Accessibility hacks.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SetupAndSettingsSheet(
+fun SettingsAndActivitySheet(
     state: BridgeUiState,
-    onShizukuAction: () -> Unit,
+    tactile: TactileEngine,
+    onPairBluetooth: () -> Unit,
     onOtpListenerAction: () -> Unit,
     onBatteryAction: () -> Unit,
+    onToggleSounds: (Boolean) -> Unit,
     onCopyActivity: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = BridgeColors.Surface,
-        contentColor = BridgeColors.TextPrimary
+        containerColor = BridgeColors.Plate,
+        contentColor = BridgeColors.InkPrimary
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 6.dp)
         ) {
-            Text("Setup & Details", style = MaterialTheme.typography.titleLarge)
+            Text("Settings", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Grant these once so your Samsung phone works smoothly in the background.",
+                if (state.backgroundBridgeReady) {
+                    "Silent background control is active — you never need to open this app again."
+                } else {
+                    "Zero extra apps required. Works over Bluetooth & Wi-Fi."
+                },
                 style = MaterialTheme.typography.bodyMedium
             )
 
-            GroupedCard {
+            MachinedPlate {
                 SetupStepRow(
-                    title = "1. Shizuku Access",
-                    subtitle = when (state.shizukuHealth) {
-                        ShizukuHealth.READY -> "Connected · Instant Hotspot & Clipboard ready"
-                        ShizukuHealth.PERMISSION_NEEDED -> "Tap to allow Shizuku permission"
-                        ShizukuHealth.UNAVAILABLE -> "Open Shizuku → Start via Wireless Debugging"
+                    title = "Silent Hotspot & Clipboard",
+                    subtitle = if (state.backgroundBridgeReady) {
+                        "Active · Works even while your phone is locked"
+                    } else {
+                        "Run installer on Mac once to activate background engine"
                     },
-                    done = state.shizukuHealth == ShizukuHealth.READY,
-                    onClick = onShizukuAction
+                    actionChip = null,
+                    done = state.backgroundBridgeReady,
+                    tactile = tactile,
+                    onClick = {}
                 )
                 RowHairline()
                 SetupStepRow(
-                    title = "2. 2FA Code Access",
-                    subtitle = if (state.notificationListenerEnabled) "Enabled · SMS codes forward to Mac" else "Tap to allow reading OTP notifications",
+                    title = "2FA Code Forwarding",
+                    subtitle = if (state.notificationListenerEnabled) "Active · SMS codes go straight to Mac" else "Tap to allow reading SMS verification codes",
+                    actionChip = if (state.notificationListenerEnabled) null else "Enable",
                     done = state.notificationListenerEnabled,
+                    tactile = tactile,
                     onClick = onOtpListenerAction
                 )
                 RowHairline()
                 SetupStepRow(
-                    title = "3. Unrestricted Battery",
-                    subtitle = if (state.batteryOptimizationIgnored) "Enabled · Won't sleep on Samsung OneUI" else "Tap so Samsung doesn't pause the link",
+                    title = "Keep Running in Background",
+                    subtitle = if (state.batteryOptimizationIgnored) "Unrestricted · Stays connected" else "Allow unrestricted battery on Samsung",
+                    actionChip = if (state.batteryOptimizationIgnored) null else "Allow",
                     done = state.batteryOptimizationIgnored,
+                    tactile = tactile,
                     onClick = onBatteryAction
+                )
+                RowHairline()
+                SetupStepRow(
+                    title = "Bluetooth Link (No Wi-Fi)",
+                    subtitle = "Pair Mac once so Hotspot, Clipboard & OTP work anywhere",
+                    actionChip = "Bluetooth",
+                    done = state.transport == LinkTransport.BLE || state.transport == LinkTransport.WIFI_AND_BLE,
+                    tactile = tactile,
+                    onClick = onPairBluetooth
+                )
+            }
+
+            MachinedPlate {
+                TactileToggleRow(
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                    iconTint = BridgeColors.InkPrimary,
+                    title = "Tactile Click Sounds",
+                    subtitle = "Subtle audio ticks when sliding controls",
+                    checked = state.soundEffectsEnabled,
+                    tactile = tactile,
+                    onCheckedChange = onToggleSounds
                 )
             }
 
             if (state.activityFeed.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Text("Recent Activity", style = MaterialTheme.typography.labelMedium)
-                GroupedCard {
-                    state.activityFeed.take(5).forEachIndexed { idx, entry ->
+                Spacer(Modifier.height(2.dp))
+                Text("RECENT ACTIVITY", style = MaterialTheme.typography.labelMedium)
+                MachinedPlate {
+                    state.activityFeed.take(6).forEachIndexed { idx, entry ->
                         if (idx > 0) RowHairline()
-                        ActivityRowCompact(entry = entry, onCopy = onCopyActivity)
+                        ActivityRowCompact(entry = entry, tactile = tactile, onCopy = onCopyActivity)
                     }
                 }
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(28.dp))
         }
     }
 }
@@ -505,20 +1107,25 @@ fun SetupAndSettingsSheet(
 private fun SetupStepRow(
     title: String,
     subtitle: String,
+    actionChip: String?,
     done: Boolean,
+    tactile: TactileEngine,
     onClick: () -> Unit
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable {
+                tactile.confirm()
+                onClick()
+            }
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Icon(
             imageVector = if (done) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
             contentDescription = null,
-            tint = if (done) BridgeColors.Green else BridgeColors.Amber,
+            tint = if (done) BridgeColors.SignalMint else BridgeColors.InkTertiary,
             modifier = Modifier.size(22.dp)
         )
         Spacer(Modifier.width(12.dp))
@@ -526,14 +1133,22 @@ private fun SetupStepRow(
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(subtitle, style = MaterialTheme.typography.bodyMedium)
         }
-        if (!done) {
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = BridgeColors.TextTertiary)
+        if (actionChip != null) {
+            Spacer(Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(BridgeColors.SignalCyan.copy(alpha = 0.16f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(actionChip, style = MaterialTheme.typography.labelMedium, color = BridgeColors.SignalCyan)
+            }
         }
     }
 }
 
 @Composable
-private fun ActivityRowCompact(entry: ActivityEntry, onCopy: (String) -> Unit) {
+private fun ActivityRowCompact(entry: ActivityEntry, tactile: TactileEngine, onCopy: (String) -> Unit) {
     val timeText = remember(entry.timestampMs) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(entry.timestampMs))
     }
@@ -548,95 +1163,22 @@ private fun ActivityRowCompact(entry: ActivityEntry, onCopy: (String) -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = entry.copyableText != null) { entry.copyableText?.let(onCopy) }
+            .clickable(enabled = entry.copyableText != null) {
+                tactile.tick()
+                entry.copyableText?.let(onCopy)
+            }
             .padding(horizontal = 16.dp, vertical = 11.dp)
     ) {
-        Icon(icon, contentDescription = null, tint = BridgeColors.TextSecondary, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = null, tint = BridgeColors.InkSecondary, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(entry.title, style = MaterialTheme.typography.titleMedium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(entry.subtitle, style = MaterialTheme.typography.bodyMedium, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(entry.subtitle, style = MaterialTheme.typography.bodyMedium, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (entry.copyableText != null) {
-            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = BridgeColors.TextTertiary, modifier = Modifier.size(15.dp))
+            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = BridgeColors.InkTertiary, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(8.dp))
         }
         Text(timeText, style = MaterialTheme.typography.labelSmall)
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun QrPairingSheet(
-    deviceName: String,
-    pairingUri: String,
-    onPairCompanion: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val qrBitmap = remember(pairingUri) { generateQrBitmap(pairingUri, 512) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = BridgeColors.Surface,
-        contentColor = BridgeColors.TextPrimary
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 12.dp)
-        ) {
-            Text("Pair with Mac", style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Connect over Bluetooth once, then your phone stays linked automatically.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Spacer(Modifier.height(22.dp))
-
-            if (qrBitmap != null) {
-                Surface(shape = RoundedCornerShape(22.dp), color = Color.White) {
-                    Image(
-                        bitmap = qrBitmap.asImageBitmap(),
-                        contentDescription = "Pairing QR Code",
-                        modifier = Modifier
-                            .size(204.dp)
-                            .padding(14.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-            Text(deviceName, style = MaterialTheme.typography.titleMedium, color = BridgeColors.TextSecondary)
-            Spacer(Modifier.height(20.dp))
-
-            Button(
-                onClick = onPairCompanion,
-                colors = ButtonDefaults.buttonColors(containerColor = BridgeColors.Blue, contentColor = Color.White),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-            ) {
-                Text("Link Nearby Mac", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-            }
-            Spacer(Modifier.height(26.dp))
-        }
-    }
-}
-
-private fun generateQrBitmap(content: String, sizePx: Int): Bitmap? {
-    if (content.isBlank()) return null
-    return runCatching {
-        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx)
-        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        for (x in 0 until sizePx) {
-            for (y in 0 until sizePx) {
-                bitmap.setPixel(x, y, if (matrix[x, y]) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
-            }
-        }
-        bitmap
-    }.getOrNull()
 }
