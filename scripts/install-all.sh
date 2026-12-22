@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_SLUG="GauravSingla-1/continuity-bridge"
+REPO_URL="https://github.com/${REPO_SLUG}.git"
+INSTALL_DIR="${HOME}/continuity-bridge"
+APK_URL="https://github.com/${REPO_SLUG}/releases/latest/download/ContinuityBridge-debug.apk"
+TMP_APK="/tmp/ContinuityBridge-debug.apk"
+
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "  ContinuityBridge — Mac + Android All-in-One Setup"
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+# 1. Clone or update repository
+if [ -d "${INSTALL_DIR}/.git" ]; then
+  echo "▸ Updating ${INSTALL_DIR}..."
+  git -C "${INSTALL_DIR}" pull --ff-only
+else
+  echo "▸ Cloning ${REPO_SLUG} to ${INSTALL_DIR}..."
+  git clone --depth 1 "${REPO_URL}" "${INSTALL_DIR}"
+fi
+
+# 2. Build, sign & launch macOS menu bar app
+echo ""
+echo "▸ [1/2] Installing ContinuityBridge on this Mac..."
+bash "${INSTALL_DIR}/scripts/install-macos.sh"
+
+# 3. Ensure adb is available
+echo ""
+echo "▸ [2/2] Installing ContinuityBridge on your Samsung phone..."
+if ! command -v adb >/dev/null 2>&1; then
+  if command -v brew >/dev/null 2>&1; then
+    echo "▸ Installing adb via Homebrew..."
+    brew install android-platform-tools
+  else
+    echo "✗ 'adb' not found and Homebrew is not installed."
+    echo "  Install Android Platform Tools from https://developer.android.com/tools/releases/platform-tools and re-run."
+    exit 1
+  fi
+fi
+
+# 4. Connect Samsung via Wireless Debugging (if no device already attached)
+CONNECTED_COUNT="$(adb devices | awk 'NR>1 && $2=="device" {c++} END {print c+0}')"
+if [ "${CONNECTED_COUNT}" -eq 0 ]; then
+  echo ""
+  echo "  On your Samsung: Settings → Developer options → Wireless debugging"
+  read -r -p "  Already paired this Mac before? [y/N]: " ALREADY_PAIRED </dev/tty
+  if [[ ! "${ALREADY_PAIRED}" =~ ^[Yy]$ ]]; then
+    echo "  Tap 'Pair device with pairing code' on your phone:"
+    read -r -p "  Pairing IP:Port (e.g. 192.168.1.42:37891): " PAIR_ADDR </dev/tty
+    read -r -p "  6-digit Wi-Fi pairing code: " PAIR_CODE </dev/tty
+    adb pair "${PAIR_ADDR}" "${PAIR_CODE}"
+  fi
+  echo "  Look at the main 'Wireless debugging' screen for IP address & Port:"
+  read -r -p "  Connect IP:Port (e.g. 192.168.1.42:41235): " CONN_ADDR </dev/tty
+  adb connect "${CONN_ADDR}"
+fi
+
+# 5. Fetch prebuilt APK from GitHub Releases (fallback to local Gradle build)
+echo "▸ Downloading prebuilt ContinuityBridge APK..."
+if curl -fsSL "${APK_URL}" -o "${TMP_APK}"; then
+  APK_PATH="${TMP_APK}"
+else
+  echo "▸ Prebuilt release APK unavailable; building locally with Gradle..."
+  (cd "${INSTALL_DIR}/android" && ./gradlew assembleDebug)
+  APK_PATH="${INSTALL_DIR}/android/app/build/outputs/apk/debug/app-debug.apk"
+fi
+
+echo "▸ Installing APK onto Samsung phone..."
+adb install -r "${APK_PATH}"
+
+echo "▸ Launching ContinuityBridge on your phone..."
+adb shell monkey -p dev.continuitybridge.debug -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+
+echo ""
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "✓ ContinuityBridge is installed on BOTH Mac & Phone!"
+echo "  Next:"
+echo "  1. Pair your Mac & Samsung once in Bluetooth Settings."
+echo "  2. Start Shizuku on your Samsung (Wireless Debugging)."
+echo "  3. In ContinuityBridge on Samsung, tap the sliders icon"
+echo "     (top-right) to grant Shizuku, 2FA, & Unrestricted Battery."
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
