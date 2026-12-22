@@ -30,7 +30,7 @@ jobs:
 
   macos:
     name: macOS (Swift 6 + XCTest + App Bundle)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Select latest Xcode
