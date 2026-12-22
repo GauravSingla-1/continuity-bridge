@@ -6,7 +6,6 @@ import SwiftUI
 /// Uses `.ultraThinMaterial` translucency, SF Symbol circular badges, and zero technical clutter.
 public struct MenuBarView: View {
     @ObservedObject var coordinator: BridgeCoordinator
-    @State private var showPreferences = false
 
     public init(coordinator: BridgeCoordinator) {
         self.coordinator = coordinator
@@ -34,7 +33,7 @@ public struct MenuBarView: View {
                         .frame(width: 34, height: 34)
                     Image(systemName: coordinator.isConnected ? "iphone" : "iphone.slash")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(coordinator.isConnected ? .green : .secondary)
+                        .foregroundStyle(coordinator.isConnected ? Color.green : Color.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
@@ -43,7 +42,7 @@ public struct MenuBarView: View {
                         .lineLimit(1)
                     Text(coordinator.isConnected ? "Connected" : (coordinator.isScanning ? "Searching…" : "Offline"))
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                 }
 
                 Spacer()
@@ -52,10 +51,10 @@ public struct MenuBarView: View {
                     HStack(spacing: 3) {
                         Image(systemName: coordinator.isCharging ? "battery.100.bolt" : "battery.75")
                             .font(.system(size: 12))
-                            .foregroundStyle(coordinator.batteryPct > 20 ? .secondary : .red)
+                            .foregroundStyle(coordinator.batteryPct > 20 ? Color.secondary : Color.red)
                         Text("\(coordinator.batteryPct)%")
                             .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                     }
                 }
             }
@@ -80,10 +79,10 @@ public struct MenuBarView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Instant Hotspot")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(hotspotActive ? .white : .primary)
+                            .foregroundStyle(hotspotActive ? Color.white : Color.primary)
                         Text(hotspotSubtitle)
                             .font(.system(size: 11))
-                            .foregroundStyle(hotspotActive ? .white.opacity(0.85) : .secondary)
+                            .foregroundStyle(hotspotActive ? Color.white.opacity(0.85) : Color.secondary)
                             .lineLimit(1)
                     }
 
@@ -125,7 +124,7 @@ public struct MenuBarView: View {
             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             // Progressive Disclosure Preferences
-            if showPreferences {
+            if coordinator.showPreferences {
                 VStack(spacing: 8) {
                     Toggle("Open at Login", isOn: Binding(
                         get: { coordinator.launchAtLogin },
@@ -138,11 +137,11 @@ public struct MenuBarView: View {
                     HStack {
                         Text("Phone Setup")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                         Spacer()
                         Text(coordinator.shizukuReady ? "Ready" : "Shizuku Needed")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(coordinator.shizukuReady ? .green : .orange)
+                            .foregroundStyle(coordinator.shizukuReady ? Color.green : Color.orange)
                     }
                 }
                 .padding(10)
@@ -154,20 +153,20 @@ public struct MenuBarView: View {
 
             HStack {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { showPreferences.toggle() }
+                    withAnimation(.easeInOut(duration: 0.2)) { coordinator.showPreferences.toggle() }
                 } label: {
-                    Label(showPreferences ? "Hide Settings" : "Settings", systemImage: "gearshape")
+                    Label(coordinator.showPreferences ? "Hide Settings" : "Settings", systemImage: "gearshape")
                         .font(.system(size: 11.5))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
 
                 Spacer()
 
                 Button("Quit") { NSApplication.shared.terminate(nil) }
                     .buttonStyle(.plain)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             }
             .padding(.horizontal, 4)
         }
@@ -195,7 +194,7 @@ public struct MenuBarView: View {
                     .frame(width: 24, height: 24)
                 Image(systemName: icon)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.white)
             }
             Text(title)
                 .font(.system(size: 12.5))

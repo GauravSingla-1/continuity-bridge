@@ -56,12 +56,14 @@ if [ "${CONNECTED_COUNT}" -eq 0 ]; then
   adb connect "${CONN_ADDR}"
 fi
 
-# 5. Fetch prebuilt APK from GitHub Releases (fallback to local Gradle build)
+# 5. Fetch prebuilt APK from GitHub Releases (fallback to gh artifact or local Gradle)
 echo "▸ Downloading prebuilt ContinuityBridge APK..."
-if curl -fsSL "${APK_URL}" -o "${TMP_APK}"; then
+if curl -fsSL "${APK_URL}" -o "${TMP_APK}" && [ -s "${TMP_APK}" ]; then
   APK_PATH="${TMP_APK}"
+elif command -v gh >/dev/null 2>&1 && gh run download -R "${REPO_SLUG}" -n ContinuityBridge-Android-APK -D /tmp/cb-apk >/dev/null 2>&1 && [ -f /tmp/cb-apk/app-debug.apk ]; then
+  APK_PATH="/tmp/cb-apk/app-debug.apk"
 else
-  echo "▸ Prebuilt release APK unavailable; building locally with Gradle..."
+  echo "▸ Prebuilt APK not published yet; building locally with Gradle..."
   (cd "${INSTALL_DIR}/android" && ./gradlew assembleDebug)
   APK_PATH="${INSTALL_DIR}/android/app/build/outputs/apk/debug/app-debug.apk"
 fi

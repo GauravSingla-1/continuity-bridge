@@ -28,6 +28,7 @@ public final class BridgeCoordinator: ObservableObject {
     @Published public var clipboardSyncEnabled = true
     @Published public var autoHotspotEnabled = true
     @Published public var launchAtLogin = false
+    @Published public var showPreferences = false
     @Published public var activities: [BridgeActivity] = []
     @Published public var lastError: String?
 
