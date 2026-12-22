@@ -21,8 +21,9 @@ defer { close(fd) }
 var addr = sockaddr_un()
 addr.sun_family = sa_family_t(AF_UNIX)
 let socketPath = ProtocolConstants.ipcSocketPath
+let maxPathLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
 withUnsafeMutablePointer(to: &addr.sun_path.0) { ptr in
-    _ = socketPath.withCString { cStr in strncpy(ptr, cStr, MemoryLayout.size(ofValue: addr.sun_path) - 1) }
+    _ = socketPath.withCString { cStr in strncpy(ptr, cStr, maxPathLen) }
 }
 
 let connected = withUnsafePointer(to: &addr) {

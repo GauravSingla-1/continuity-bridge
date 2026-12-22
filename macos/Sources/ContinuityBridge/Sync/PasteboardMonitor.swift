@@ -7,7 +7,7 @@ public final class PasteboardMonitor: @unchecked Sendable {
     private let pasteboard = NSPasteboard.general
     private let dedupeCache: DedupeCache
     private let localDeviceId: String
-    private let onOutgoingClip: (ProtocolConstants.MsgType, Data, String) -> Void
+    private let onOutgoingClip: @Sendable (ProtocolConstants.MsgType, Data, String) -> Void
 
     private var lastChangeCount: Int
     private var timer: Timer?
@@ -18,7 +18,7 @@ public final class PasteboardMonitor: @unchecked Sendable {
     public init(
         localDeviceId: String,
         dedupeCache: DedupeCache = DedupeCache(),
-        onOutgoingClip: @escaping (ProtocolConstants.MsgType, Data, String) -> Void
+        onOutgoingClip: @escaping @Sendable (ProtocolConstants.MsgType, Data, String) -> Void
     ) {
         self.localDeviceId = localDeviceId
         self.dedupeCache = dedupeCache

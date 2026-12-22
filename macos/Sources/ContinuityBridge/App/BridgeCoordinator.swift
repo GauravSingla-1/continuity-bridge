@@ -276,6 +276,7 @@ public final class BridgeCoordinator: ObservableObject {
             debounceTask?.cancel()
             debounceTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                guard !Task.isCancelled else { return }
                 let knownFound = wifiMonitor.hasKnownPreferredNetworkInRange()
                 self.applyStateMachineEvent(.debounceTimerFired(knownNetworkFound: knownFound))
             }
@@ -329,8 +330,9 @@ public final class BridgeCoordinator: ObservableObject {
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
+        let maxPathLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
         withUnsafeMutablePointer(to: &addr.sun_path.0) { ptr in
-            _ = path.withCString { cStr in strncpy(ptr, cStr, MemoryLayout.size(ofValue: addr.sun_path) - 1) }
+            _ = path.withCString { cStr in strncpy(ptr, cStr, maxPathLen) }
         }
 
         let bound = withUnsafePointer(to: &addr) {

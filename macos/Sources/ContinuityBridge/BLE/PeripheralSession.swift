@@ -1,4 +1,4 @@
-import CoreBluetooth
+@preconcurrency import CoreBluetooth
 import ContinuityBridgeCore
 import Foundation
 
@@ -13,7 +13,7 @@ public final class PeripheralSession: NSObject, @unchecked Sendable {
     }
 
     public let peripheral: CBPeripheral
-    private let onEvent: (Event) -> Void
+    private let onEvent: @Sendable (Event) -> Void
     private let controlChunker = PacketChunker()
     private let syncChunker = PacketChunker()
 
@@ -22,7 +22,7 @@ public final class PeripheralSession: NSObject, @unchecked Sendable {
     private var syncTxChar: CBCharacteristic?
     private var syncRxChar: CBCharacteristic?
 
-    public init(peripheral: CBPeripheral, onEvent: @escaping (Event) -> Void) {
+    public init(peripheral: CBPeripheral, onEvent: @escaping @Sendable (Event) -> Void) {
         self.peripheral = peripheral
         self.onEvent = onEvent
         super.init()

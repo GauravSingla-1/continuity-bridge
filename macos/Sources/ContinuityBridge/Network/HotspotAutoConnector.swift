@@ -1,4 +1,4 @@
-import CoreWLAN
+@preconcurrency import CoreWLAN
 import Foundation
 
 /// Scans for the target SoftAP SSID with exponential backoff (up to 15s) and associates via CoreWLAN.

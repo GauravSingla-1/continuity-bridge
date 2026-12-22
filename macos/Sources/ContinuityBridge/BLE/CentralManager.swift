@@ -1,8 +1,8 @@
-import CoreBluetooth
+@preconcurrency import CoreBluetooth
 import ContinuityBridgeCore
 import Foundation
 
-/// Event-driven CBCentralManager with state restoration and exponential reconnect backoff.
+/// Event-driven CBCentralManager with saved-peripheral auto-reconnection and exponential reconnect backoff.
 public final class CentralManager: NSObject, @unchecked Sendable {
     public enum LinkEvent: Sendable {
         case bluetoothState(CBManagerState)
@@ -12,25 +12,25 @@ public final class CentralManager: NSObject, @unchecked Sendable {
         case sessionEvent(PeripheralSession.Event)
     }
 
-    private let onEvent: (LinkEvent) -> Void
+    private let onEvent: @Sendable (LinkEvent) -> Void
     private let queue = DispatchQueue(label: "dev.continuitybridge.ble.central")
     private var central: CBCentralManager!
     private var session: PeripheralSession?
     private var targetPeripheral: CBPeripheral?
     private var reconnectAttempt = 0
     private var reconnectWorkItem: DispatchWorkItem?
+    private let savedPeripheralKey = "dev.continuitybridge.last_peripheral_uuid"
 
-    public init(onEvent: @escaping (LinkEvent) -> Void) {
+    public init(onEvent: @escaping @Sendable (LinkEvent) -> Void) {
         self.onEvent = onEvent
         super.init()
-        self.central = CBCentralManager(
-            delegate: self,
-            queue: queue,
-            options: [
-                CBCentralManagerOptionRestoreIdentifierKey: "dev.continuitybridge.central.restore",
-                CBCentralManagerOptionShowPowerAlertKey: true
-            ]
-        )
+        var options: [String: Any] = [
+            CBCentralManagerOptionShowPowerAlertKey: true
+        ]
+        #if os(iOS)
+        options[CBCentralManagerOptionRestoreIdentifierKey] = "dev.continuitybridge.central.restore"
+        #endif
+        self.central = CBCentralManager(delegate: self, queue: queue, options: options)
     }
 
     public func startScanning() {
@@ -38,11 +38,21 @@ public final class CentralManager: NSObject, @unchecked Sendable {
             guard let self else { return }
             guard self.central.state == .poweredOn else { return }
             let serviceUUID = CBUUID(string: ProtocolConstants.serviceUUIDString)
+
+            // 1. Reattach if system already holds a BLE connection
             let alreadyConnected = self.central.retrieveConnectedPeripherals(withServices: [serviceUUID])
             if let existing = alreadyConnected.first {
                 self.connect(to: existing)
                 return
             }
+
+            // 2. Restore previously bonded peripheral UUID on macOS across relaunches
+            if let uuidStr = UserDefaults.standard.string(forKey: self.savedPeripheralKey),
+               let uuid = UUID(uuidString: uuidStr),
+               let known = self.central.retrievePeripherals(withIdentifiers: [uuid]).first {
+                self.connect(to: known)
+            }
+
             self.central.scanForPeripherals(
                 withServices: [serviceUUID],
                 options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
@@ -96,6 +106,7 @@ extension CentralManager: CBCentralManagerDelegate {
         }
     }
 
+    #if os(iOS)
     public func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
         if let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
            let restored = peripherals.first {
@@ -109,6 +120,7 @@ extension CentralManager: CBCentralManagerDelegate {
             }
         }
     }
+    #endif
 
     public func centralManager(
         _ central: CBCentralManager,
@@ -122,6 +134,7 @@ extension CentralManager: CBCentralManagerDelegate {
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         reconnectAttempt = 0
         reconnectWorkItem?.cancel()
+        UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: savedPeripheralKey)
         let name = peripheral.name ?? "Android Phone"
         onEvent(.connected(name: name, identifier: peripheral.identifier))
         let newSession = PeripheralSession(peripheral: peripheral) { [weak self] ev in

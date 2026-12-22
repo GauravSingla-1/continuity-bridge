@@ -1,13 +1,13 @@
-import CoreWLAN
+@preconcurrency import CoreWLAN
 import Foundation
 
 /// Event-driven CoreWLAN Wi-Fi monitor using `CWWiFiClient.shared().delegate` (`linkDidChangeForWiFiInterfaceWithName:`).
 /// Zero polling loops.
 public final class WiFiMonitor: NSObject, CWEventDelegate, @unchecked Sendable {
     private let client = CWWiFiClient.shared()
-    private let onLinkChanged: (_ ssid: String?) -> Void
+    private let onLinkChanged: @Sendable (_ ssid: String?) -> Void
 
-    public init(onLinkChanged: @escaping (_ ssid: String?) -> Void) {
+    public init(onLinkChanged: @escaping @Sendable (_ ssid: String?) -> Void) {
         self.onLinkChanged = onLinkChanged
         super.init()
     }
@@ -30,7 +30,7 @@ public final class WiFiMonitor: NSObject, CWEventDelegate, @unchecked Sendable {
 
     public func hasKnownPreferredNetworkInRange() -> Bool {
         guard let interface = client.interface(),
-              let profiles = interface.configuration()?.networkProfiles as? NSOrderedSet else {
+              let profiles = interface.configuration()?.networkProfiles else {
             return false
         }
         let knownSSIDs = Set(profiles.compactMap { ($0 as? CWNetworkProfile)?.ssid })
