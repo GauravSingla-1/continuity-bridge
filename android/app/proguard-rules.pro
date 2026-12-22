@@ -1,0 +1,4 @@
+-keep class dev.continuitybridge.shizuku.** { *; }
+-keep interface dev.continuitybridge.shizuku.** { *; }
+-keep class org.lsposed.hiddenapibypass.** { *; }
+-keep class rikka.shizuku.** { *; }

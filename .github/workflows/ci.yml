@@ -1,0 +1,58 @@
+name: Build & Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  android:
+    name: Android (Kotlin + JUnit + APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Run Android unit tests & build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon --console=plain
+      - name: Upload Android Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ContinuityBridge-Android-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+  macos:
+    name: macOS (Swift 6 + XCTest + App Bundle)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select latest Xcode
+        run: |
+          xcode-select -p
+          swift --version
+      - name: Run Swift unit tests
+        working-directory: macos
+        run: swift test
+      - name: Build ContinuityBridge.app & CLI
+        working-directory: macos
+        run: |
+          swift build -c release
+          BIN_DIR="$(swift build -c release --show-bin-path)"
+          mkdir -p dist/ContinuityBridge.app/Contents/MacOS
+          cp "$BIN_DIR/ContinuityBridge" dist/ContinuityBridge.app/Contents/MacOS/ContinuityBridge
+          cp Info.plist dist/ContinuityBridge.app/Contents/Info.plist
+          cp "$BIN_DIR/continuity-bridge" dist/continuity-bridge
+          codesign --force --deep --sign - --entitlements ContinuityBridge.entitlements dist/ContinuityBridge.app
+          cd dist && zip -r ../ContinuityBridge-macOS.zip ContinuityBridge.app continuity-bridge
+      - name: Upload macOS App Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ContinuityBridge-macOS-App
+          path: macos/ContinuityBridge-macOS.zip
