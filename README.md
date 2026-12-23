@@ -27,14 +27,12 @@ Most workarounds either required rooting the phone, keeping a third-party app li
 ## Screenshots
 
 ### macOS Menu Bar
-<p align="center">
-  <img src="docs/screenshots/macos-menubar.png" width="100%" alt="ContinuityBridge macOS menu bar popover showing Linked activity view, Beaming Instant Hotspot state, and Settings" />
-</p>
+
+![ContinuityBridge macOS menu bar app showing Linked activity view and Beaming Instant Hotspot](docs/screenshots/macos-menubar.png)
 
 ### Android Companion
-<p align="center">
-  <img src="docs/screenshots/android-app.png" width="72%" alt="ContinuityBridge Android app showing Linked and Beaming Instant Hotspot states" />
-</p>
+
+![ContinuityBridge Android companion app showing Linked and Beaming Instant Hotspot states](docs/screenshots/android-app.png)
 
 ---
 
