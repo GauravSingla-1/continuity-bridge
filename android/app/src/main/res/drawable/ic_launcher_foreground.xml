@@ -1,0 +1,42 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left Ring (Mac — warm ceramic #F4F1EA), center (43.5, 54), r=14.8 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M43.5,39.2 A14.8,14.8 0 1,1 43.49,39.2 Z"
+        android:strokeWidth="5.0"
+        android:strokeColor="#F4F1EA" />
+    <!-- Top crossover clean cutout under right mint ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M53.0,43.0 A14.8,14.8 0 0,0 49.7,54.0"
+        android:strokeWidth="7.4"
+        android:strokeColor="#11151A"
+        android:strokeLineCap="butt" />
+    <!-- Right Ring (Galaxy — signal mint #2CE584), center (64.5, 54), r=14.8 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M64.5,39.2 A14.8,14.8 0 1,1 64.49,39.2 Z"
+        android:strokeWidth="5.0"
+        android:strokeColor="#2CE584" />
+    <!-- Bottom crossover re-weave: left ceramic ring passes OVER right mint ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M58.3,54.0 A14.8,14.8 0 0,1 51.5,66.4"
+        android:strokeWidth="7.4"
+        android:strokeColor="#11151A"
+        android:strokeLineCap="butt" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M58.3,53.0 A14.8,14.8 0 0,1 49.5,67.5"
+        android:strokeWidth="5.0"
+        android:strokeColor="#F4F1EA"
+        android:strokeLineCap="butt" />
+    <!-- Center signal bridge node -->
+    <path
+        android:fillColor="#70FFAD"
+        android:pathData="M54,51.4 A2.6,2.6 0 1,1 53.99,51.4 Z" />
+</vector>

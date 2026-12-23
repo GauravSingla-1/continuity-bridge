@@ -7,25 +7,46 @@
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="108"
-                android:endY="108"
                 android:startX="0"
                 android:startY="0"
+                android:endX="108"
+                android:endY="108"
                 android:type="linear">
-                <item android:color="#0D1426" android:offset="0.0" />
-                <item android:color="#19163A" android:offset="0.55" />
-                <item android:color="#0A2233" android:offset="1.0" />
+                <item android:color="#212931" android:offset="0.0" />
+                <item android:color="#11151A" android:offset="0.58" />
+                <item android:color="#0B0F12" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
     <path
         android:fillColor="#00000000"
-        android:pathData="M43,54m-17,0a17,17 0,1 1,34 0a17,17 0,1 1,-34 0"
-        android:strokeWidth="6.5"
-        android:strokeColor="#00E5FF" />
+        android:pathData="M41.0,36.0 A18.0,18.0 0 1,1 40.99,36.0 Z"
+        android:strokeWidth="6.0"
+        android:strokeColor="#F4F1EA" />
     <path
         android:fillColor="#00000000"
-        android:pathData="M65,54m-17,0a17,17 0,1 1,34 0a17,17 0,1 1,-34 0"
-        android:strokeWidth="6.5"
-        android:strokeColor="#7C5CFF" />
+        android:pathData="M53.0,40.5 A18.0,18.0 0 0,0 49.0,54.0"
+        android:strokeWidth="8.8"
+        android:strokeColor="#11151A"
+        android:strokeLineCap="butt" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M67.0,36.0 A18.0,18.0 0 1,1 66.99,36.0 Z"
+        android:strokeWidth="6.0"
+        android:strokeColor="#2CE584" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M59.0,54.0 A18.0,18.0 0 0,1 50.8,69.0"
+        android:strokeWidth="8.8"
+        android:strokeColor="#11151A"
+        android:strokeLineCap="butt" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M59.0,52.8 A18.0,18.0 0 0,1 48.2,70.4"
+        android:strokeWidth="6.0"
+        android:strokeColor="#F4F1EA"
+        android:strokeLineCap="butt" />
+    <path
+        android:fillColor="#70FFAD"
+        android:pathData="M54,50.8 A3.2,3.2 0 1,1 53.99,50.8 Z" />
 </vector>

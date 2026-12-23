@@ -45,7 +45,7 @@ jobs:
           fi
 
   macos:
-    name: macOS (Swift 6 + XCTest + App Bundle)
+    name: macOS (Swift 6 + Swift Testing + App Bundle)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,9 +61,10 @@ jobs:
         run: |
           swift build -c release
           BIN_DIR="$(swift build -c release --show-bin-path)"
-          mkdir -p dist/ContinuityBridge.app/Contents/MacOS
+          mkdir -p dist/ContinuityBridge.app/Contents/MacOS dist/ContinuityBridge.app/Contents/Resources
           cp "$BIN_DIR/ContinuityBridge" dist/ContinuityBridge.app/Contents/MacOS/ContinuityBridge
           cp Info.plist dist/ContinuityBridge.app/Contents/Info.plist
+          cp Resources/AppIcon.icns dist/ContinuityBridge.app/Contents/Resources/AppIcon.icns
           cp "$BIN_DIR/continuity-bridge" dist/continuity-bridge
           codesign --force --deep --sign - --entitlements ContinuityBridge.entitlements dist/ContinuityBridge.app
           cd dist && zip -r ../ContinuityBridge-macOS.zip ContinuityBridge.app continuity-bridge

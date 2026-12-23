@@ -124,6 +124,31 @@ public final class BridgeCoordinator: ObservableObject {
         startIpcServer()
     }
 
+    public var isHotspotActive: Bool {
+        if case .connectedToHotspot = hotspotState { return true }
+        return false
+    }
+
+    public func toggleActivityPanel() {
+        showActivity.toggle()
+        if showActivity { showPreferences = false }
+    }
+
+    public func togglePreferencesPanel() {
+        showPreferences.toggle()
+        if showPreferences { showActivity = false }
+    }
+
+    public func clearActivities() {
+        activities.removeAll()
+        showToast("Activity cleared")
+    }
+
+    public func sendTestNotification() {
+        notifications.showTestBanner()
+        showToast("Sent test notification")
+    }
+
     public var bluetoothStateLabel: String {
         switch bluetoothState {
         case .poweredOn: return "on"

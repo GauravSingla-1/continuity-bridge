@@ -2,6 +2,7 @@ package dev.continuitybridge.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,9 +18,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentPasteGo
 import androidx.compose.material.icons.rounded.Key
@@ -110,11 +116,13 @@ fun MainScreen(
                 .navigationBarsPadding()
                 .padding(horizontal = 18.dp, vertical = 12.dp)
         ) {
-            // Minimal Header
+            // Minimal Header with unified ContinuityBridge brand mark
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
+                BrandMarkBadge(accent = heroAccent)
+                Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Continuity",
@@ -236,6 +244,46 @@ fun MainScreen(
                 onToggleSounds = onToggleSounds,
                 onCopyActivity = onCopyActivity,
                 onDismiss = { showSettingsSheet = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrandMarkBadge(accent: Color) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF212931), Color(0xFF0E1217))
+                )
+            )
+            .border(1.dp, BridgeColors.RimHighlight, RoundedCornerShape(12.dp))
+    ) {
+        Canvas(modifier = Modifier.size(26.dp)) {
+            val cy = size.height / 2f
+            val offset = size.width * 0.19f
+            val r = size.minDimension * 0.27f
+            val sw = size.minDimension * 0.11f
+            drawCircle(
+                color = BridgeColors.Ceramic,
+                radius = r,
+                center = Offset(size.width / 2f - offset, cy),
+                style = Stroke(width = sw)
+            )
+            drawCircle(
+                color = accent,
+                radius = r,
+                center = Offset(size.width / 2f + offset, cy),
+                style = Stroke(width = sw)
+            )
+            drawCircle(
+                color = accent,
+                radius = size.minDimension * 0.065f,
+                center = Offset(size.width / 2f, cy)
             )
         }
     }

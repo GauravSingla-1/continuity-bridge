@@ -18,6 +18,9 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_DIR/ContinuityBridge" "$APP_DIR/Contents/MacOS/ContinuityBridge"
 cp "$MACOS_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
+if [ -f "$MACOS_DIR/Resources/AppIcon.icns" ]; then
+  cp "$MACOS_DIR/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+fi
 
 echo "▸ Signing bundle with Bluetooth & Location entitlements..."
 SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"

@@ -129,7 +129,8 @@ class BridgeForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_BRIDGE)
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_continuity)
+            .setColor(0xFF2CE584.toInt())
             .setContentTitle("Continuity")
             .setContentText(content)
             .setContentIntent(launchIntent)
@@ -187,7 +188,8 @@ class BridgeForegroundService : Service() {
                 "Tap to turn off Mobile Hotspot and save battery."
             }
             val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-                .setSmallIcon(R.drawable.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_continuity)
+                .setColor(0xFF2CE584.toInt())
                 .setContentTitle(title)
                 .setContentText(body)
                 .setContentIntent(pi)
