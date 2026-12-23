@@ -58,6 +58,10 @@ jobs:
         run: swift test
       - name: Build ContinuityBridge.app & CLI
         working-directory: macos
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
           swift build -c release
           BIN_DIR="$(swift build -c release --show-bin-path)"
@@ -66,7 +70,20 @@ jobs:
           cp Info.plist dist/ContinuityBridge.app/Contents/Info.plist
           cp Resources/AppIcon.icns dist/ContinuityBridge.app/Contents/Resources/AppIcon.icns
           cp "$BIN_DIR/continuity-bridge" dist/continuity-bridge
-          codesign --force --deep --sign - --entitlements ContinuityBridge.entitlements dist/ContinuityBridge.app
+
+          SIGN_ID="-"
+          if [ -n "$MACOS_CERT_P12_BASE64" ] && [ -n "$MACOS_CERT_PASSWORD" ]; then
+            echo "$MACOS_CERT_P12_BASE64" | base64 --decode > /tmp/ci-cert.p12
+            security create-keychain -p ci-temp /tmp/ci-signing.keychain-db
+            security set-keychain-settings -lut 21600 /tmp/ci-signing.keychain-db
+            security unlock-keychain -p ci-temp /tmp/ci-signing.keychain-db
+            security import /tmp/ci-cert.p12 -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k /tmp/ci-signing.keychain-db
+            security list-keychain -d user -s /tmp/ci-signing.keychain-db
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci-temp /tmp/ci-signing.keychain-db
+            SIGN_ID="${MACOS_SIGN_IDENTITY:-$(security find-identity -p codesigning /tmp/ci-signing.keychain-db | awk '/1\)/ {print $2; exit}')}"
+          fi
+
+          codesign --force --deep --sign "$SIGN_ID" --entitlements ContinuityBridge.entitlements dist/ContinuityBridge.app
           cd dist && zip -r ../ContinuityBridge-macOS.zip ContinuityBridge.app continuity-bridge
       - name: Upload macOS App Bundle
         uses: actions/upload-artifact@v4

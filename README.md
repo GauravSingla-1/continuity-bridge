@@ -67,7 +67,7 @@ cd continuity-bridge
 ```bash
 ./scripts/install-macos.sh
 ```
-This builds `ContinuityBridge` in release mode, packages `/Applications/ContinuityBridge.app` (`LSUIElement = true`) with its app icon and entitlements, installs the `continuity-bridge` CLI, and opens it in your menu bar. Approve the macOS **Bluetooth** and **Location** prompts once (macOS 14+ requires Location permission for `CoreWLAN` to read Wi-Fi SSIDs).
+This builds `ContinuityBridge` in release mode, creates a dedicated one-time local signing keychain (`~/Library/Keychains/continuity-bridge.keychain-db`, leaving your personal login Keychain untouched) so future `git pull && ./scripts/install-macos.sh` updates keep all macOS permissions without re-prompting, packages `/Applications/ContinuityBridge.app` (`LSUIElement = true`), installs the `continuity-bridge` CLI, and opens it in your menu bar. Approve the macOS **Bluetooth**, **Location**, **Local Network**, and **Notifications** prompts once.
 
 **Android:**
 Download the latest prebuilt APK from [GitHub Releases](https://github.com/GauravSingla-1/continuity-bridge/releases/latest) (or build from source with `cd android && ./gradlew assembleDebug`), then run:
@@ -109,7 +109,7 @@ continuity-bridge ping
 Being upfront about what requires workarounds on stock, unrooted OSes:
 
 - **Re-running after a phone reboot:** Android stops `app_process` shell daemons on reboot, so you need to run `./scripts/start-phone-bridge.sh` (over USB or Wireless Debugging) once after restarting your phone to re-enable silent locked-screen hotspot and background clipboard reading.
-- **Ad-hoc signing on macOS:** If you build locally without a code-signing certificate in your Keychain, macOS ties Bluetooth and Location approvals to the binary hash, so rebuilding asks for permission again. If you have a local `Apple Development` or self-signed `ContinuityBridge` certificate in Keychain, `install-macos.sh` will automatically pick it up and keep permissions intact across rebuilds.
+- **Updating without losing macOS permissions:** `./scripts/install-macos.sh` automatically creates and reuses a dedicated local code-signing keychain (`~/Library/Keychains/continuity-bridge.keychain-db`, or uses your existing `Developer ID Application` / `Apple Development` cert if present), giving every rebuild the exact same Designated Requirement (`certificate leaf`) so pulling updates and re-running `./scripts/install-macos.sh` preserves Bluetooth, Location, Local Network, and Notification approvals permanently. Prebuilt CI zip downloads are signed ad-hoc unless `MACOS_CERT_P12_BASE64` is configured in GitHub Secrets, so building via `./scripts/install-macos.sh` is recommended for seamless updates.
 - **Lock screen clipboard policy on Android 14+:** Android blocks background clipboard reads while the keyguard is locked. Copies from Mac still write to your phone while locked (ready the moment you unlock), and copies from Phone to Mac sync whenever the phone is unlocked.
 - **OEM quirks:** Tested primarily on Samsung Galaxy S25 Ultra (OneUI 9.0 / Android 17). AOSP `TetheringManager`, `WifiManager.startTetheredHotspot`, Samsung `SemWifiManager`, and legacy `ConnectivityManager` fallbacks are all included, though carrier-locked hotspot plans can still block tethering at the OS level.
 
