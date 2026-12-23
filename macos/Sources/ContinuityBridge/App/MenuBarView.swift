@@ -441,7 +441,10 @@ public struct MenuBarView: View {
                 title: "Auto-Join Hotspot",
                 icon: "wifi",
                 badgeColor: Color(red: 0.17, green: 0.90, blue: 0.52),
-                isOn: $coordinator.autoHotspotEnabled
+                isOn: Binding(
+                    get: { coordinator.autoHotspotEnabled },
+                    set: { coordinator.setAutoHotspotEnabled($0) }
+                )
             )
         }
         .background(

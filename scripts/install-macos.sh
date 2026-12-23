@@ -164,4 +164,4 @@ fi
 echo "▸ Launching ContinuityBridge in your menu bar..."
 open "$APP_DIR"
 echo "✓ Installed! Look for the ContinuityBridge icon in your macOS menu bar."
-echo "  Approve Bluetooth, Location, Local Network, and Notifications once — future updates reuse the same signing identity."
+echo "  Approve Bluetooth & Local Network once — Location and Notifications stay quiet until needed, and future updates reuse this signing identity."

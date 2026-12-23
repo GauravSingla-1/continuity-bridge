@@ -4,8 +4,9 @@ set -euo pipefail
 REPO_SLUG="GauravSingla-1/continuity-bridge"
 REPO_URL="https://github.com/${REPO_SLUG}.git"
 INSTALL_DIR="${HOME}/continuity-bridge"
-APK_URL="https://github.com/${REPO_SLUG}/releases/latest/download/ContinuityBridge-debug.apk"
-TMP_APK="/tmp/ContinuityBridge-debug.apk"
+APK_URL="https://github.com/${REPO_SLUG}/releases/latest/download/ContinuityBridge-Android.apk"
+APK_FALLBACK_URL="https://github.com/${REPO_SLUG}/releases/latest/download/ContinuityBridge-debug.apk"
+TMP_APK="/tmp/ContinuityBridge-Android.apk"
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "  ContinuityBridge — Mac + Android All-in-One Setup"
@@ -56,26 +57,33 @@ if [ "${CONNECTED_COUNT}" -eq 0 ]; then
   adb connect "${CONN_ADDR}"
 fi
 
-# 5. Fetch prebuilt APK from GitHub Releases (fallback to gh artifact or local Gradle)
+# 5. Fetch prebuilt APK from GitHub Releases (fallback to debug APK, gh artifact, or local Gradle)
 echo "▸ Downloading prebuilt ContinuityBridge APK..."
 if curl -fsSL "${APK_URL}" -o "${TMP_APK}" && [ -s "${TMP_APK}" ]; then
   APK_PATH="${TMP_APK}"
-elif command -v gh >/dev/null 2>&1 && gh run download -R "${REPO_SLUG}" -n ContinuityBridge-Android-APK -D /tmp/cb-apk >/dev/null 2>&1 && [ -f /tmp/cb-apk/app-debug.apk ]; then
-  APK_PATH="/tmp/cb-apk/app-debug.apk"
+elif curl -fsSL "${APK_FALLBACK_URL}" -o "${TMP_APK}" && [ -s "${TMP_APK}" ]; then
+  APK_PATH="${TMP_APK}"
+elif command -v gh >/dev/null 2>&1 && gh run download -R "${REPO_SLUG}" -n ContinuityBridge-Android-APK -D /tmp/cb-apk >/dev/null 2>&1 && [ -f /tmp/cb-apk/ContinuityBridge-Android.apk ]; then
+  APK_PATH="/tmp/cb-apk/ContinuityBridge-Android.apk"
 else
   echo "▸ Prebuilt APK not published yet; building locally with Gradle..."
-  (cd "${INSTALL_DIR}/android" && ./gradlew assembleDebug)
-  APK_PATH="${INSTALL_DIR}/android/app/build/outputs/apk/debug/app-debug.apk"
+  (cd "${INSTALL_DIR}/android" && ./gradlew assembleRelease)
+  APK_PATH="${INSTALL_DIR}/android/app/build/outputs/apk/release/app-release.apk"
 fi
 
-echo "▸ Installing APK onto Samsung phone..."
+echo "▸ Installing APK onto Android phone..."
 adb install -r "${APK_PATH}"
 
 echo "▸ Activating ContinuityBridge built-in silent background engine (zero extra apps)..."
-bash "${INSTALL_DIR}/scripts/start-phone-bridge.sh" dev.continuitybridge.debug
+bash "${INSTALL_DIR}/scripts/start-phone-bridge.sh"
+
+INSTALLED_PKG="dev.continuitybridge"
+if [ -z "$(adb shell pm path dev.continuitybridge 2>/dev/null | tr -d '\r')" ]; then
+  INSTALLED_PKG="dev.continuitybridge.debug"
+fi
 
 echo "▸ Launching Continuity on your phone..."
-adb shell monkey -p dev.continuitybridge.debug -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+adb shell monkey -p "${INSTALLED_PKG}" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

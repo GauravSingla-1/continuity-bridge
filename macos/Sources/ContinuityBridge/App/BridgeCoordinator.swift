@@ -118,6 +118,14 @@ public final class BridgeCoordinator: ObservableObject {
             Task { @MainActor in self?.handleWifiSnapshot(snapshot) }
         }
 
+        let autoKey = "dev.continuitybridge.auto_hotspot"
+        if UserDefaults.standard.object(forKey: autoKey) != nil {
+            self.autoHotspotEnabled = UserDefaults.standard.bool(forKey: autoKey)
+        } else {
+            // Default off on a fresh install so macOS never prompts for Location unless opted in.
+            self.autoHotspotEnabled = wifiMonitor.isLocationAuthorized
+        }
+
         pasteboardMonitor.start()
         wifiMonitor.start()
         wifiLinkClient.start()
@@ -208,6 +216,25 @@ public final class BridgeCoordinator: ObservableObject {
         clipboardSyncEnabled = enabled
         pasteboardMonitor.setPaused(!enabled)
         showToast(enabled ? "Universal Clipboard on" : "Universal Clipboard paused")
+    }
+
+    public func setAutoHotspotEnabled(_ enabled: Bool) {
+        autoHotspotEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "dev.continuitybridge.auto_hotspot")
+        if enabled {
+            if !wifiMonitor.isLocationAuthorized {
+                if wifiMonitor.locationAuthorizationStatus == .notDetermined {
+                    wifiMonitor.requestLocationPermission()
+                    showToast("Approve Location once for Auto-Join")
+                } else {
+                    showToast("Allow Location in Settings for Auto-Join")
+                }
+            } else {
+                showToast("Auto-Join Hotspot on")
+            }
+        } else {
+            showToast("Auto-Join off (manual slide still works)")
+        }
     }
 
     public func openBluetoothSettings() {

@@ -136,7 +136,6 @@ object ShellBridgeMain {
                 val rc = proc.waitFor()
                 if (rc == 0 && out.contains("ok=true")) {
                     Log.i(TAG, "content call -> $pkg attached")
-                    return
                 }
             }.onFailure { err ->
                 Log.w(TAG, "deliverCredentialsToApp($pkg) failed: ${err.message}")

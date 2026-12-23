@@ -1,4 +1,14 @@
+# Keep ContinuityBridge built-in UID 2000 shell daemon, AIDL stubs, and hidden-API reflection bridges
+-keep class dev.continuitybridge.daemon.** { *; }
+-keep class dev.continuitybridge.hotspot.** { *; }
 -keep class dev.continuitybridge.shizuku.** { *; }
 -keep interface dev.continuitybridge.shizuku.** { *; }
+-keep class dev.continuitybridge.core.CryptoBox { *; }
+-keep class dev.continuitybridge.core.ProtocolConstants { *; }
+-keep class dev.continuitybridge.core.ProtocolConstants$* { *; }
+-keep class dev.continuitybridge.service.** { *; }
+-keep class dev.continuitybridge.sync.** { *; }
 -keep class org.lsposed.hiddenapibypass.** { *; }
 -keep class rikka.shizuku.** { *; }
+-dontwarn org.lsposed.hiddenapibypass.**
+-dontwarn rikka.shizuku.**

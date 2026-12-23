@@ -20,7 +20,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startBridge() {
         val intent = Intent(app, BridgeForegroundService::class.java)
-        app.startForegroundService(intent)
+        runCatching { app.startForegroundService(intent) }
+        app.startBridgeLink()
+    }
+
+    fun startWifiOnlyBridge() {
         app.startBridgeLink()
     }
 

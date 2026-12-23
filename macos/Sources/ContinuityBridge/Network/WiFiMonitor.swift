@@ -32,7 +32,6 @@ public final class WiFiMonitor: NSObject, CWEventDelegate, CLLocationManagerDele
     public func start() {
         client.delegate = self
         try? client.startMonitoringEvent(with: .linkDidChange)
-        requestLocationPermissionIfNotDetermined()
 
         pathMonitor.pathUpdateHandler = { [weak self] _ in
             guard let self else { return }

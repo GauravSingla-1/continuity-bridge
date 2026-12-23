@@ -3,12 +3,20 @@ set -euo pipefail
 
 # Starts ContinuityBridge's built-in UID 2000 (shell) silent background daemon on the connected Android phone.
 # Zero extra third-party apps (no Shizuku needed!).
-PKG="${1:-dev.continuitybridge.debug}"
+PKG="${1:-}"
 SERIAL="${ADB_SERIAL:-$(adb devices | awk 'NR>1 && $2=="device" {print $1; exit}')}"
 
 if [ -z "${SERIAL}" ]; then
   echo "✗ No authorized Android device connected to adb."
   exit 1
+fi
+
+if [ -z "${PKG}" ]; then
+  if [ -n "$(adb -s "${SERIAL}" shell pm path dev.continuitybridge 2>/dev/null | tr -d '\r')" ]; then
+    PKG="dev.continuitybridge"
+  else
+    PKG="dev.continuitybridge.debug"
+  fi
 fi
 
 APK_PATH="$(adb -s "${SERIAL}" shell pm path "${PKG}" | tr -d '\r' | sed 's/^package://' | head -n 1)"

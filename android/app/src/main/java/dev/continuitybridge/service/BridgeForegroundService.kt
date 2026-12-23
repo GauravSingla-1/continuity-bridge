@@ -60,11 +60,17 @@ class BridgeForegroundService : Service() {
         } else {
             0
         }
-        startForeground(
-            NOTIFICATION_ID,
-            buildStatusNotification("Ready for Mac on Wi-Fi & Bluetooth"),
-            fgType
-        )
+        try {
+            startForeground(
+                NOTIFICATION_ID,
+                buildStatusNotification("Ready for Mac on Wi-Fi & Bluetooth"),
+                fgType
+            )
+        } catch (_: SecurityException) {
+            // Bluetooth Nearby Devices permission not yet granted on first launch — skip FGS cleanly until approved.
+            stopSelf()
+            return
+        }
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val apFilter = IntentFilter(HotspotController.ACTION_WIFI_AP_STATE_CHANGED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

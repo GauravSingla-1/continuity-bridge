@@ -20,32 +20,44 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Run Android unit tests & build APK
+      - name: Run Android unit tests & build APKs
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug --no-daemon --console=plain
-      - name: Upload Android Debug APK
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/cb-release.jks
+            export ANDROID_KEYSTORE_PATH="/tmp/cb-release.jks"
+          fi
+          ./gradlew testDebugUnitTest assembleRelease assembleDebug --no-daemon --console=plain
+          cp app/build/outputs/apk/release/app-release.apk /tmp/ContinuityBridge-Android.apk
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/ContinuityBridge-debug.apk
+      - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ContinuityBridge-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-      - name: Publish prebuilt APK to GitHub Release
+          path: |
+            /tmp/ContinuityBridge-Android.apk
+            /tmp/ContinuityBridge-debug.apk
+      - name: Publish prebuilt APKs to GitHub Release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk /tmp/ContinuityBridge-debug.apk
           if gh release view v0.1.0-alpha >/dev/null 2>&1; then
-            gh release upload v0.1.0-alpha /tmp/ContinuityBridge-debug.apk --clobber
+            gh release upload v0.1.0-alpha /tmp/ContinuityBridge-Android.apk /tmp/ContinuityBridge-debug.apk --clobber
           else
-            gh release create v0.1.0-alpha /tmp/ContinuityBridge-debug.apk \
+            gh release create v0.1.0-alpha /tmp/ContinuityBridge-Android.apk /tmp/ContinuityBridge-debug.apk \
               --title "ContinuityBridge v0.1.0-alpha" \
-              --notes "Latest prebuilt Android debug APK for one-command installation alongside the macOS app."
+              --notes "Direct-install ContinuityBridge builds for macOS (.dmg / .zip) and Android (.apk)."
           fi
 
   macos:
-    name: macOS (Swift 6 + Swift Testing + App Bundle)
+    name: macOS (Swift 6 + Swift Testing + DMG)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -56,13 +68,13 @@ jobs:
       - name: Run Swift unit tests
         working-directory: macos
         run: swift test
-      - name: Build ContinuityBridge.app & CLI
-        working-directory: macos
+      - name: Build & sign ContinuityBridge.app, DMG, and ZIP
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
+          cd macos
           swift build -c release
           BIN_DIR="$(swift build -c release --show-bin-path)"
           mkdir -p dist/ContinuityBridge.app/Contents/MacOS dist/ContinuityBridge.app/Contents/Resources
@@ -72,6 +84,7 @@ jobs:
           cp "$BIN_DIR/continuity-bridge" dist/continuity-bridge
 
           SIGN_ID="-"
+          SIGN_KC=""
           if [ -n "$MACOS_CERT_P12_BASE64" ] && [ -n "$MACOS_CERT_PASSWORD" ]; then
             echo "$MACOS_CERT_P12_BASE64" | base64 --decode > /tmp/ci-cert.p12
             security create-keychain -p ci-temp /tmp/ci-signing.keychain-db
@@ -81,12 +94,39 @@ jobs:
             security list-keychain -d user -s /tmp/ci-signing.keychain-db
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci-temp /tmp/ci-signing.keychain-db
             SIGN_ID="${MACOS_SIGN_IDENTITY:-$(security find-identity -p codesigning /tmp/ci-signing.keychain-db | awk '/1\)/ {print $2; exit}')}"
+            SIGN_KC="/tmp/ci-signing.keychain-db"
           fi
 
-          codesign --force --deep --sign "$SIGN_ID" --entitlements ContinuityBridge.entitlements dist/ContinuityBridge.app
-          cd dist && zip -r ../ContinuityBridge-macOS.zip ContinuityBridge.app continuity-bridge
-      - name: Upload macOS App Bundle
+          if [ -n "$SIGN_KC" ]; then
+            codesign --force --deep --keychain "$SIGN_KC" --sign "$SIGN_ID" --entitlements ContinuityBridge.entitlements dist/ContinuityBridge.app
+          else
+            codesign --force --deep --sign "$SIGN_ID" --entitlements ContinuityBridge.entitlements dist/ContinuityBridge.app
+          fi
+
+          cd ..
+          chmod +x scripts/package-macos-dmg.sh
+          ./scripts/package-macos-dmg.sh macos/dist/ContinuityBridge.app macos/dist/continuity-bridge /tmp/cb-macos-release
+      - name: Upload macOS DMG & ZIP Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ContinuityBridge-macOS-App
-          path: macos/ContinuityBridge-macOS.zip
+          path: |
+            /tmp/cb-macos-release/ContinuityBridge-macOS.dmg
+            /tmp/cb-macos-release/ContinuityBridge-macOS.zip
+      - name: Publish macOS DMG & ZIP to GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v0.1.0-alpha >/dev/null 2>&1; then
+            gh release upload v0.1.0-alpha \
+              /tmp/cb-macos-release/ContinuityBridge-macOS.dmg \
+              /tmp/cb-macos-release/ContinuityBridge-macOS.zip \
+              --clobber
+          else
+            gh release create v0.1.0-alpha \
+              /tmp/cb-macos-release/ContinuityBridge-macOS.dmg \
+              /tmp/cb-macos-release/ContinuityBridge-macOS.zip \
+              --title "ContinuityBridge v0.1.0-alpha" \
+              --notes "Direct-install ContinuityBridge builds for macOS (.dmg / .zip) and Android (.apk)."
+          fi

@@ -25,7 +25,7 @@ public final class CentralManager: NSObject, @unchecked Sendable {
         self.onEvent = onEvent
         super.init()
         var options: [String: Any] = [
-            CBCentralManagerOptionShowPowerAlertKey: true
+            CBCentralManagerOptionShowPowerAlertKey: false
         ]
         #if os(iOS)
         options[CBCentralManagerOptionRestoreIdentifierKey] = "dev.continuitybridge.central.restore"

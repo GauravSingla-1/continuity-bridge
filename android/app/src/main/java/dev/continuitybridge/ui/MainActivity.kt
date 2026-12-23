@@ -22,8 +22,14 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        viewModel.startBridge()
+    ) { results ->
+        val btGranted = results[Manifest.permission.BLUETOOTH_CONNECT] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        if (btGranted) {
+            viewModel.startBridge()
+        } else {
+            viewModel.startWifiOnlyBridge()
+        }
     }
 
     private val filePickerLauncher = registerForActivityResult(
@@ -100,20 +106,22 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun ensurePermissionsAndStart() {
-        val perms = buildList {
-            add(Manifest.permission.BLUETOOTH_ADVERTISE)
-            add(Manifest.permission.BLUETOOTH_CONNECT)
-            add(Manifest.permission.BLUETOOTH_SCAN)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-        val allGranted = perms.all {
+        // Request only Nearby Devices (grouped by Android into 1 single permission dialog).
+        // Foreground service runs silently on Android 13+ without nagging for POST_NOTIFICATIONS.
+        val btPerms = arrayOf(
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN
+        )
+        val btGranted = btPerms.all {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
         }
-        viewModel.startBridge()
-        if (!allGranted) {
-            permissionLauncher.launch(perms.toTypedArray())
+        if (btGranted) {
+            viewModel.startBridge()
+        } else {
+            // Start Wi-Fi link right away without triggering Android 14+ connectedDevice FGS SecurityException
+            viewModel.startWifiOnlyBridge()
+            permissionLauncher.launch(btPerms)
         }
     }
 }
