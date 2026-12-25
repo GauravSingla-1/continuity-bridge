@@ -126,6 +126,7 @@ import dev.continuitybridge.core.BridgeUiState
 import dev.continuitybridge.core.HotspotStatus
 import dev.continuitybridge.core.LinkTransport
 import dev.continuitybridge.ui.theme.BridgeColors
+import dev.continuitybridge.ui.theme.LocalGlassPalette
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -238,12 +239,13 @@ fun MachinedPlate(
     accentBorder: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val palette = LocalGlassPalette.current
     val shape = RoundedCornerShape(24.dp)
     val rimBrush = Brush.linearGradient(
         colors = listOf(
-            accentBorder?.copy(alpha = 0.55f) ?: BridgeColors.RimHighlight,
+            accentBorder?.copy(alpha = 0.55f) ?: palette.rimHighlight,
             Color.Transparent,
-            BridgeColors.RimShadow
+            palette.rimShadow
         ),
         start = Offset(0f, 0f),
         end = Offset(600f, 600f)
@@ -252,7 +254,7 @@ fun MachinedPlate(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(BridgeColors.Plate)
+            .background(palette.plate)
             .border(width = 1.dp, brush = rimBrush, shape = shape),
         content = content
     )
@@ -567,8 +569,9 @@ fun SlideToBeamHotspotLatch(
         }
     }
 
+    val palette = LocalGlassPalette.current
     val trackGlow by animateColorAsState(
-        targetValue = if (isOn) BridgeColors.SignalMint else BridgeColors.SignalMint.copy(alpha = 0.72f),
+        targetValue = if (isOn) palette.signalMint else palette.signalMint.copy(alpha = 0.72f),
         animationSpec = tween(420),
         label = "latchGlow"
     )
@@ -594,7 +597,7 @@ fun SlideToBeamHotspotLatch(
     }
 
     MachinedPlate(
-        accentBorder = if (isOn) BridgeColors.SignalMint else null,
+        accentBorder = if (isOn) palette.signalMint else null,
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -605,12 +608,13 @@ fun SlideToBeamHotspotLatch(
                 Text(
                     "Instant Hotspot",
                     style = MaterialTheme.typography.titleMedium,
+                    color = palette.inkPrimary,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (isOn) BridgeColors.SignalMint else BridgeColors.InkTertiary,
+                    color = if (isOn) palette.signalMint else palette.inkTertiary,
                     maxLines = 1
                 )
             }
@@ -622,7 +626,7 @@ fun SlideToBeamHotspotLatch(
                     .fillMaxWidth()
                     .height(58.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(BridgeColors.TrackRecessed)
+                    .background(palette.trackRecessed)
                     .then(
                         if (isBusy && !reducedMotion) {
                             Modifier.drawWithContent {
@@ -631,10 +635,10 @@ fun SlideToBeamHotspotLatch(
                                     drawRoundRect(
                                         brush = Brush.sweepGradient(
                                             listOf(
-                                                BridgeColors.SignalMint.copy(alpha = 0.1f),
-                                                BridgeColors.SignalMint,
+                                                palette.signalMint.copy(alpha = 0.1f),
+                                                palette.signalMint,
                                                 Color.White.copy(alpha = 0.8f),
-                                                BridgeColors.SignalMint.copy(alpha = 0.1f)
+                                                palette.signalMint.copy(alpha = 0.1f)
                                             )
                                         ),
                                         cornerRadius = CornerRadius(18.dp.toPx()),
@@ -643,7 +647,7 @@ fun SlideToBeamHotspotLatch(
                                 }
                             }
                         } else {
-                            Modifier.border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
+                            Modifier.border(1.dp, palette.hairline, RoundedCornerShape(18.dp))
                         }
                     )
                     .semantics {
@@ -974,7 +978,7 @@ fun BeamFileCard(
 @Composable
 fun RowHairline() {
     HorizontalDivider(
-        color = BridgeColors.Hairline,
+        color = LocalGlassPalette.current.hairline,
         thickness = 0.8.dp,
         modifier = Modifier.padding(start = 66.dp, end = 16.dp)
     )
@@ -1037,13 +1041,14 @@ fun SettingsAndActivitySheet(
     onCopyActivity: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val palette = LocalGlassPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = BridgeColors.Plate,
-        contentColor = BridgeColors.InkPrimary
+        containerColor = palette.canvasStandby,
+        contentColor = palette.inkPrimary
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),

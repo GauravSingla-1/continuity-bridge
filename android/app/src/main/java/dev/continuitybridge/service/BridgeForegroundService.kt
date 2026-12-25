@@ -136,7 +136,7 @@ class BridgeForegroundService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_BRIDGE)
             .setSmallIcon(R.drawable.ic_stat_continuity)
-            .setColor(0xFF2CE584.toInt())
+            .setColor(0xFFF0788D.toInt())
             .setContentTitle("Continuity")
             .setContentText(content)
             .setContentIntent(launchIntent)
@@ -195,7 +195,7 @@ class BridgeForegroundService : Service() {
             }
             val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
                 .setSmallIcon(R.drawable.ic_stat_continuity)
-                .setColor(0xFF2CE584.toInt())
+                .setColor(0xFFF0788D.toInt())
                 .setContentTitle(title)
                 .setContentText(body)
                 .setContentIntent(pi)

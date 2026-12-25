@@ -33,6 +33,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ContentPasteGo
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -45,33 +48,40 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import dev.continuitybridge.core.BridgeUiState
 import dev.continuitybridge.core.HotspotStatus
-import dev.continuitybridge.ui.components.BeamFileCard
+import dev.continuitybridge.core.LinkTransport
 import dev.continuitybridge.ui.components.FloatingRewardToast
 import dev.continuitybridge.ui.components.RollingMetricText
 import dev.continuitybridge.ui.components.SettingsAndActivitySheet
 import dev.continuitybridge.ui.components.SlideToBeamHotspotLatch
 import dev.continuitybridge.ui.components.rememberReducedMotion
 import dev.continuitybridge.ui.components.rememberTactileEngine
-import dev.continuitybridge.ui.theme.BridgeColors
+import dev.continuitybridge.ui.theme.GlassPalette
+import dev.continuitybridge.ui.theme.LocalGlassPalette
 
 /**
- * Minimalist anodized transceiver screen for Android.
- * Removes permanent settings toggle clutter (Universal Clipboard & 2FA live quietly inside Settings),
- * eliminates duplicate status boxes, and lets the hero state + ceramic slide-to-beam latch breathe.
+ * Warm Glass mobile companion screen designed specifically for Android → Mac:
+ * - Features a live MacBook silhouette displaying your MacBook's real battery & charging ring (never mirrors phone battery).
+ * - Adapts seamlessly between Warm Blush Porcelain Glass (light) and Smoked Rose Glass (dark).
+ * - Keeps the main surface serene: MacBook status card, ceramic Slide-to-Beam latch, and 2-tile Share/Clipboard dock.
  */
 @Composable
 fun MainScreen(
@@ -91,6 +101,7 @@ fun MainScreen(
 ) {
     var showSettingsSheet by remember { mutableStateOf(false) }
 
+    val palette = LocalGlassPalette.current
     val reducedMotion = rememberReducedMotion()
     val tactile = rememberTactileEngine(soundEnabled = state.soundEffectsEnabled)
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -98,25 +109,25 @@ fun MainScreen(
 
     val canvasTop by animateColorAsState(
         targetValue = when {
-            state.hotspotStatus == HotspotStatus.ACTIVE -> BridgeColors.CanvasBeaming
-            state.isConnected -> BridgeColors.CanvasLinked
-            else -> BridgeColors.CanvasStandby
+            state.hotspotStatus == HotspotStatus.ACTIVE -> palette.canvasBeaming
+            state.isConnected -> palette.canvasLinked
+            else -> palette.canvasStandby
         },
         animationSpec = tween(680),
         label = "canvasTop"
     )
     val heroAccent by animateColorAsState(
         targetValue = when {
-            state.hotspotStatus == HotspotStatus.ACTIVE -> BridgeColors.SignalLime
-            state.isConnected -> BridgeColors.SignalMint
-            else -> BridgeColors.SignalCyan
+            state.hotspotStatus == HotspotStatus.ACTIVE -> palette.signalMint
+            state.isConnected -> palette.roseAccent
+            else -> palette.signalCyan
         },
         animationSpec = tween(550),
         label = "heroAccent"
     )
 
-    val waveProgress = if (!reducedMotion && isActiveOnScreen && (state.hotspotStatus == HotspotStatus.ACTIVE || state.hotspotStatus == HotspotStatus.STARTING || !state.isConnected)) {
-        val infinite = rememberInfiniteTransition(label = "heroRfWave")
+    val pulseProgress = if (!reducedMotion && isActiveOnScreen && (!state.isConnected || state.hotspotStatus == HotspotStatus.ACTIVE || state.hotspotStatus == HotspotStatus.STARTING)) {
+        val infinite = rememberInfiniteTransition(label = "macPulse")
         infinite.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
@@ -124,43 +135,35 @@ fun MainScreen(
                 animation = tween(2600, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Restart
             ),
-            label = "wave"
+            label = "pulse"
         ).value
     } else {
         0.35f
     }
 
-    val heroWord = when {
-        state.hotspotStatus == HotspotStatus.ACTIVE -> "Beaming"
-        state.hotspotStatus == HotspotStatus.STARTING -> "Starting"
-        state.isConnected -> "Linked"
-        else -> "Waiting"
-    }
-
-    val heroSubtitle = when {
-        state.hotspotStatus == HotspotStatus.ACTIVE ->
-            state.hotspotSsid ?: "Sharing internet"
-        state.isConnected ->
-            state.peerName ?: "Connected to Mac"
-        else ->
-            "Keep your Mac nearby"
+    val transportBadge = when {
+        state.hotspotStatus == HotspotStatus.ACTIVE -> "BEAMING"
+        state.transport == LinkTransport.WIFI_AND_BLE -> "LINKED · WI-FI + BT"
+        state.transport == LinkTransport.WIFI -> "LINKED · WI-FI"
+        state.transport == LinkTransport.BLE -> "LINKED · BLUETOOTH"
+        else -> "WAITING FOR MAC"
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(canvasTop, BridgeColors.CanvasStandby)))
+            .background(Brush.verticalGradient(listOf(canvasTop, palette.canvasStandby)))
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 22.dp, vertical = 14.dp)
+                .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
-            // 1. Quiet Whisper Top Bar
+            // 1. Whisper Top Bar (no duplicate phone battery)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
@@ -175,23 +178,16 @@ fun MainScreen(
                 Text(
                     text = "Continuity",
                     style = MaterialTheme.typography.titleMedium,
-                    color = BridgeColors.InkPrimary,
+                    color = palette.inkPrimary,
                     modifier = Modifier.weight(1f)
                 )
-                RollingMetricText(
-                    text = "${state.batteryPct}%",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = BridgeColors.InkSecondary,
-                    reducedMotion = reducedMotion
-                )
-                Spacer(Modifier.width(12.dp))
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(BridgeColors.Plate)
-                        .border(1.dp, BridgeColors.RimHighlight, CircleShape)
+                        .background(palette.plate)
+                        .border(1.dp, palette.rimHighlight, CircleShape)
                         .clickable {
                             tactile.tick()
                             showSettingsSheet = true
@@ -200,69 +196,29 @@ fun MainScreen(
                     Icon(
                         imageVector = Icons.Rounded.Tune,
                         contentDescription = "Settings",
-                        tint = BridgeColors.InkPrimary,
+                        tint = palette.inkPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
 
-            // 2. Open Serene Hero Canvas (Tap to gently pulse/refresh Mac link)
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(172.dp)
-                    .semantics {
-                        contentDescription = "$heroWord. $heroSubtitle. Tap to refresh connection."
-                        role = Role.Button
-                    }
-                    .clickable {
-                        tactile.confirm()
-                        onPulseBeacon()
-                    }
-            ) {
-                if (!reducedMotion && (state.hotspotStatus == HotspotStatus.ACTIVE || state.hotspotStatus == HotspotStatus.STARTING || !state.isConnected)) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        val r1 = size.minDimension * (0.28f + waveProgress * 0.34f)
-                        val r2 = size.minDimension * (0.28f + ((waveProgress + 0.5f) % 1f) * 0.34f)
-                        drawCircle(
-                            color = heroAccent.copy(alpha = (1f - waveProgress) * 0.24f),
-                            radius = r1,
-                            center = center,
-                            style = Stroke(width = 1.2.dp.toPx())
-                        )
-                        drawCircle(
-                            color = heroAccent.copy(alpha = (1f - ((waveProgress + 0.5f) % 1f)) * 0.24f),
-                            radius = r2,
-                            center = center,
-                            style = Stroke(width = 1.2.dp.toPx())
-                        )
-                    }
+            // 2. Physical MacBook Device Hero Card (Shows MacBook's Live Battery Ring!)
+            MacBookHeroCard(
+                macName = state.peerName?.takeIf { it.isNotBlank() } ?: "MacBook",
+                transportBadge = transportBadge,
+                macBatteryPct = state.peerBatteryPct,
+                macIsCharging = state.peerIsCharging,
+                macBatteryLabel = state.macBatteryLabel,
+                connected = state.isConnected,
+                accent = heroAccent,
+                palette = palette,
+                pulseProgress = pulseProgress,
+                reducedMotion = reducedMotion,
+                onTapRefresh = {
+                    tactile.confirm()
+                    onPulseBeacon()
                 }
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    AnimatedContent(
-                        targetState = heroWord,
-                        transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(160)) },
-                        label = "heroStatus"
-                    ) { word ->
-                        Text(
-                            text = word,
-                            style = MaterialTheme.typography.displayLarge,
-                            color = BridgeColors.InkPrimary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = heroSubtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (state.hotspotStatus == HotspotStatus.ACTIVE) heroAccent else BridgeColors.InkSecondary
-                    )
-                }
-            }
+            )
 
             // 3. Signature Machined Ceramic Slide-to-Beam Latch
             SlideToBeamHotspotLatch(
@@ -274,23 +230,42 @@ fun MainScreen(
                 onToggleHotspot = onToggleHotspot
             )
 
-            // 4. Tactile Send Photo / File Card (with animated sweeping beam glow while transferring)
-            BeamFileCard(
-                progress = state.activeTransferProgress,
-                label = state.activeTransferLabel,
-                connected = state.isConnected,
-                reducedMotion = reducedMotion,
-                tactile = tactile,
-                onClick = {
-                    if (!state.isConnected) {
-                        onShowToast("Connect to your Mac first", true)
-                    } else {
-                        onSendFileClick()
+            // 4. Compact 2-Tile Mobile → Mac Action Dock
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                GlassActionTile(
+                    icon = Icons.Rounded.FileUpload,
+                    iconTint = heroAccent,
+                    title = if (state.activeTransferLabel != null) "Beaming…" else "Send File",
+                    subtitle = state.activeTransferLabel ?: "Photos & files",
+                    palette = palette,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        tactile.confirm()
+                        if (!state.isConnected) {
+                            onShowToast("Connect to your Mac first", true)
+                        } else {
+                            onSendFileClick()
+                        }
                     }
-                }
-            )
+                )
+                GlassActionTile(
+                    icon = Icons.Rounded.ContentPasteGo,
+                    iconTint = palette.signalCyan,
+                    title = "Send Clip",
+                    subtitle = if (state.isConnected) "Push to Mac" else "Offline",
+                    palette = palette,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        tactile.confirm()
+                        onPushClipboard()
+                    }
+                )
+            }
 
-            // 5. Quiet Armed Capability Whisper (opens Settings if tapped)
+            // 5. Quiet Armed Capability Whisper
             Row(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
@@ -301,7 +276,7 @@ fun MainScreen(
                         tactile.tick()
                         showSettingsSheet = true
                     }
-                    .padding(vertical = 8.dp)
+                    .padding(vertical = 6.dp)
             ) {
                 val activeFeatures = buildList {
                     if (state.clipboardSyncEnabled) add("Clipboard")
@@ -311,7 +286,7 @@ fun MainScreen(
                 Text(
                     text = activeFeatures,
                     style = MaterialTheme.typography.labelSmall,
-                    color = BridgeColors.InkTertiary
+                    color = palette.inkTertiary
                 )
             }
 
@@ -350,6 +325,233 @@ fun MainScreen(
                 onToggleSounds = onToggleSounds,
                 onCopyActivity = onCopyActivity,
                 onDismiss = { showSettingsSheet = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MacBookHeroCard(
+    macName: String,
+    transportBadge: String,
+    macBatteryPct: Int?,
+    macIsCharging: Boolean,
+    macBatteryLabel: String,
+    connected: Boolean,
+    accent: Color,
+    palette: GlassPalette,
+    pulseProgress: Float,
+    reducedMotion: Boolean,
+    onTapRefresh: () -> Unit
+) {
+    val shape = RoundedCornerShape(28.dp)
+    val ringColor = when {
+        macIsCharging -> palette.signalMint
+        (macBatteryPct ?: 100) <= 20 -> palette.signalRed
+        else -> accent
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.plate)
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    listOf(accent.copy(alpha = 0.40f), palette.rimHighlight, palette.hairline)
+                ),
+                shape = shape
+            )
+            .semantics {
+                contentDescription = "$macName, $transportBadge, $macBatteryLabel. Tap to refresh."
+                role = Role.Button
+            }
+            .clickable(onClick = onTapRefresh)
+            .padding(20.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            // Physical MacBook Silhouette with Live Battery Ring on its Display
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(width = 104.dp, height = 84.dp)
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val lidW = size.width * 0.80f
+                    val lidH = size.height * 0.68f
+                    val lidLeft = (size.width - lidW) / 2f
+                    val lidTop = size.height * 0.08f
+                    val screenInset = 4.dp.toPx()
+
+                    // Subtle ambient halo behind the MacBook
+                    if (!reducedMotion && connected) {
+                        drawCircle(
+                            color = accent.copy(alpha = (1f - pulseProgress) * 0.14f),
+                            radius = size.minDimension * (0.42f + pulseProgress * 0.16f),
+                            center = Offset(size.width / 2f, lidTop + lidH / 2f)
+                        )
+                    }
+
+                    // Anodized MacBook lid chassis
+                    drawRoundRect(
+                        color = if (palette.isDark) Color(0xFF3A3035) else Color(0xFFD6C7C6),
+                        topLeft = Offset(lidLeft, lidTop),
+                        size = Size(lidW, lidH),
+                        cornerRadius = CornerRadius(9.dp.toPx())
+                    )
+                    // Inner glass display
+                    drawRoundRect(
+                        color = if (palette.isDark) Color(0xFF140F13) else Color(0xFF23181D),
+                        topLeft = Offset(lidLeft + screenInset, lidTop + screenInset),
+                        size = Size(lidW - screenInset * 2, lidH - screenInset * 2),
+                        cornerRadius = CornerRadius(6.dp.toPx())
+                    )
+                    // Slim aluminum wedge base
+                    val baseY = lidTop + lidH + 2.dp.toPx()
+                    drawRoundRect(
+                        color = if (palette.isDark) Color(0xFF564A50) else Color(0xFFC4B3B2),
+                        topLeft = Offset(size.width * 0.03f, baseY),
+                        size = Size(size.width * 0.94f, 5.5.dp.toPx()),
+                        cornerRadius = CornerRadius(3.dp.toPx())
+                    )
+
+                    // Live MacBook battery progress ring centered inside the MacBook screen
+                    val ringCenter = Offset(size.width / 2f, lidTop + lidH / 2f)
+                    val ringR = lidH * 0.30f
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.14f),
+                        radius = ringR,
+                        center = ringCenter,
+                        style = Stroke(width = 3.2.dp.toPx())
+                    )
+                    val sweep = if (connected && macBatteryPct != null) {
+                        (macBatteryPct.coerceIn(0, 100) / 100f) * 360f
+                    } else if (connected) {
+                        270f
+                    } else {
+                        90f
+                    }
+                    drawArc(
+                        color = ringColor,
+                        startAngle = -90f,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = Offset(ringCenter.x - ringR, ringCenter.y - ringR),
+                        size = Size(ringR * 2, ringR * 2),
+                        style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+
+                // Battery bolt or tiny live % inside MacBook screen
+                if (macIsCharging && connected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = "Charging",
+                        tint = ringColor,
+                        modifier = Modifier
+                            .padding(bottom = 12.dp)
+                            .size(16.dp)
+                    )
+                }
+            }
+
+            // Right telemetry column: MacBook name + Giant MacBook battery %
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = transportBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    maxLines = 1
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = macName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(6.dp))
+                if (connected && macBatteryPct != null) {
+                    RollingMetricText(
+                        text = "$macBatteryPct%",
+                        style = MaterialTheme.typography.displayLarge,
+                        color = palette.inkPrimary,
+                        reducedMotion = reducedMotion
+                    )
+                } else {
+                    AnimatedContent(
+                        targetState = if (connected) "Linked" else "Waiting",
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                        label = "macHeroWord"
+                    ) { word ->
+                        Text(
+                            text = word,
+                            style = MaterialTheme.typography.displayLarge,
+                            color = palette.inkPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = macBatteryLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.inkSecondary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassActionTile(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    palette: GlassPalette,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .clip(shape)
+            .background(palette.plate)
+            .border(1.dp, palette.rimHighlight, shape)
+            .clickable(onClick = onClick)
+            .padding(16.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(iconTint.copy(alpha = 0.16f))
+        ) {
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(19.dp))
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

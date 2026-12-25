@@ -1,9 +1,14 @@
 package dev.continuitybridge.ui.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -11,120 +16,216 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 /**
- * Tactile anodized transceiver palette:
- * Deep matte surfaces, warm ceramic bone ink, safety-orange setup accent,
- * and signal-mint live link accent. Zero generic SaaS purple/blue gradients.
+ * Warm Glass Editorial palette (Smoked Rose Dark + Blush Porcelain Light).
+ * Confident, tiny palette with WCAG AA+ contrast verified in both modes.
  */
-object BridgeColors {
-    // Adaptive canvas foundations
-    val CanvasStandby = Color(0xFF0C0E11)
-    val CanvasAttention = Color(0xFF15100C)
-    val CanvasLinked = Color(0xFF091712)
-    val CanvasBeaming = Color(0xFF0A2116)
-
-    // Machined surfaces
-    val Plate = Color(0xFF15181D)
-    val PlateElevated = Color(0xFF1D2229)
-    val TrackRecessed = Color(0xFF0A0C0F)
-    val RimHighlight = Color(0x26FFFFFF)
-    val RimShadow = Color(0x66000000)
-    val Hairline = Color(0x18FFFFFF)
-
-    // Confident signal accents
-    val SignalMint = Color(0xFF2CE584)
-    val SignalLime = Color(0xFF56FF9A)
-    val SafetyOrange = Color(0xFFFF7A1A)
-    val SignalCyan = Color(0xFF47C1FF)
-    val SignalRed = Color(0xFFFF4D4F)
-    val Ceramic = Color(0xFFF3F0E8)
-    val CeramicRidge = Color(0xFFD6D1C6)
-
-    // High-contrast ink (WCAG AA+ on every adaptive surface)
-    val InkPrimary = Color(0xFFF5F3EE)
-    val InkSecondary = Color(0xFFA9A69E)
-    val InkTertiary = Color(0xFF6F6D67)
-}
-
-private val TransceiverDarkScheme = darkColorScheme(
-    primary = BridgeColors.SignalMint,
-    onPrimary = Color(0xFF041A0E),
-    secondary = BridgeColors.SafetyOrange,
-    onSecondary = Color(0xFF1A0B00),
-    tertiary = BridgeColors.SignalCyan,
-    background = BridgeColors.CanvasStandby,
-    onBackground = BridgeColors.InkPrimary,
-    surface = BridgeColors.Plate,
-    onSurface = BridgeColors.InkPrimary,
-    surfaceVariant = BridgeColors.PlateElevated,
-    onSurfaceVariant = BridgeColors.InkSecondary,
-    outline = BridgeColors.Hairline,
-    error = BridgeColors.SignalRed
+@Immutable
+data class GlassPalette(
+    val isDark: Boolean,
+    val canvasStandby: Color,
+    val canvasLinked: Color,
+    val canvasBeaming: Color,
+    val plate: Color,
+    val plateElevated: Color,
+    val trackRecessed: Color,
+    val rimHighlight: Color,
+    val rimShadow: Color,
+    val hairline: Color,
+    val roseAccent: Color,
+    val signalMint: Color,
+    val signalLime: Color,
+    val safetyOrange: Color,
+    val signalCyan: Color,
+    val signalRed: Color,
+    val ceramic: Color,
+    val ceramicRidge: Color,
+    val inkPrimary: Color,
+    val inkSecondary: Color,
+    val inkTertiary: Color
 )
 
-private val TransceiverTypography = Typography(
+val SmokedRoseDarkPalette = GlassPalette(
+    isDark = true,
+    canvasStandby = Color(0xFF140F13),
+    canvasLinked = Color(0xFF23151C),
+    canvasBeaming = Color(0xFF102219),
+    plate = Color(0xFF21181D),
+    plateElevated = Color(0xFF2C2027),
+    trackRecessed = Color(0xFF120D10),
+    rimHighlight = Color(0x28FFF2F5),
+    rimShadow = Color(0x66000000),
+    hairline = Color(0x1CFFF0F3),
+    roseAccent = Color(0xFFF0788D),
+    signalMint = Color(0xFF34DC8A),
+    signalLime = Color(0xFF56F5A2),
+    safetyOrange = Color(0xFFFF8A3D),
+    signalCyan = Color(0xFF5AC8FA),
+    signalRed = Color(0xFFFF5A66),
+    ceramic = Color(0xFFF7F2EE),
+    ceramicRidge = Color(0xFFDAD1CA),
+    inkPrimary = Color(0xFFFAF2F0),
+    inkSecondary = Color(0xFFC8B7BC),
+    inkTertiary = Color(0xFF96838A)
+)
+
+val BlushGlassLightPalette = GlassPalette(
+    isDark = false,
+    canvasStandby = Color(0xFFFBF5F4),
+    canvasLinked = Color(0xFFF6E6E4),
+    canvasBeaming = Color(0xFFE6F4EC),
+    plate = Color(0xE8FFFFFF),
+    plateElevated = Color(0xFFF4E8E7),
+    trackRecessed = Color(0xFFEBD9D7),
+    rimHighlight = Color(0xCCFFFFFF),
+    rimShadow = Color(0x14331820),
+    hairline = Color(0x183A1E26),
+    roseAccent = Color(0xFFB5384D),
+    signalMint = Color(0xFF157A4B),
+    signalLime = Color(0xFF1A8F58),
+    safetyOrange = Color(0xFFC75410),
+    signalCyan = Color(0xFF0E6E9E),
+    signalRed = Color(0xFFC92A37),
+    ceramic = Color(0xFFFFFFFF),
+    ceramicRidge = Color(0xFFEAE1DF),
+    inkPrimary = Color(0xFF1E1418),
+    inkSecondary = Color(0xFF5F4B52),
+    inkTertiary = Color(0xFF756168)
+)
+
+val LocalGlassPalette = staticCompositionLocalOf { SmokedRoseDarkPalette }
+
+/** Backward-compatible static aliases aligned to Smoked Rose Dark defaults. */
+object BridgeColors {
+    val CanvasStandby = SmokedRoseDarkPalette.canvasStandby
+    val CanvasAttention = Color(0xFF211412)
+    val CanvasLinked = SmokedRoseDarkPalette.canvasLinked
+    val CanvasBeaming = SmokedRoseDarkPalette.canvasBeaming
+
+    val Plate = SmokedRoseDarkPalette.plate
+    val PlateElevated = SmokedRoseDarkPalette.plateElevated
+    val TrackRecessed = SmokedRoseDarkPalette.trackRecessed
+    val RimHighlight = SmokedRoseDarkPalette.rimHighlight
+    val RimShadow = SmokedRoseDarkPalette.rimShadow
+    val Hairline = SmokedRoseDarkPalette.hairline
+
+    val RoseAccent = SmokedRoseDarkPalette.roseAccent
+    val SignalMint = SmokedRoseDarkPalette.signalMint
+    val SignalLime = SmokedRoseDarkPalette.signalLime
+    val SafetyOrange = SmokedRoseDarkPalette.safetyOrange
+    val SignalCyan = SmokedRoseDarkPalette.signalCyan
+    val SignalRed = SmokedRoseDarkPalette.signalRed
+    val Ceramic = SmokedRoseDarkPalette.ceramic
+    val CeramicRidge = SmokedRoseDarkPalette.ceramicRidge
+
+    val InkPrimary = SmokedRoseDarkPalette.inkPrimary
+    val InkSecondary = SmokedRoseDarkPalette.inkSecondary
+    val InkTertiary = SmokedRoseDarkPalette.inkTertiary
+}
+
+private fun typographyFor(p: GlassPalette) = Typography(
     displayLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Black,
-        fontSize = 46.sp,
-        lineHeight = 46.sp,
-        letterSpacing = (-2.0).sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 40.sp,
+        lineHeight = 42.sp,
+        letterSpacing = (-1.6).sp,
         fontFeatureSettings = "tnum",
-        color = BridgeColors.InkPrimary
+        color = p.inkPrimary
     ),
     headlineLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.6).sp,
-        color = BridgeColors.InkPrimary
+        fontSize = 23.sp,
+        lineHeight = 27.sp,
+        letterSpacing = (-0.5).sp,
+        color = p.inkPrimary
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        lineHeight = 24.sp,
-        letterSpacing = (-0.4).sp,
-        color = BridgeColors.InkPrimary
+        fontSize = 19.sp,
+        lineHeight = 23.sp,
+        letterSpacing = (-0.3).sp,
+        color = p.inkPrimary
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.5.sp,
+        fontSize = 15.sp,
         lineHeight = 20.sp,
         letterSpacing = (-0.2).sp,
-        color = BridgeColors.InkPrimary
+        color = p.inkPrimary
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 13.5.sp,
         lineHeight = 18.5.sp,
-        color = BridgeColors.InkSecondary
+        color = p.inkSecondary
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 11.5.sp,
-        letterSpacing = 0.8.sp,
+        fontSize = 11.sp,
+        letterSpacing = 0.7.sp,
         fontFeatureSettings = "tnum",
-        color = BridgeColors.InkSecondary
+        color = p.inkSecondary
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
+        fontSize = 10.5.sp,
         letterSpacing = 0.4.sp,
         fontFeatureSettings = "tnum",
-        color = BridgeColors.InkTertiary
+        color = p.inkTertiary
     )
 )
 
 @Composable
-fun ContinuityBridgeTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = TransceiverDarkScheme,
-        typography = TransceiverTypography,
-        content = content
-    )
+fun ContinuityBridgeTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit
+) {
+    val palette = if (darkTheme) SmokedRoseDarkPalette else BlushGlassLightPalette
+    val scheme = if (darkTheme) {
+        darkColorScheme(
+            primary = palette.roseAccent,
+            onPrimary = Color(0xFF1F0B10),
+            secondary = palette.signalMint,
+            onSecondary = Color(0xFF041A0E),
+            tertiary = palette.signalCyan,
+            background = palette.canvasStandby,
+            onBackground = palette.inkPrimary,
+            surface = palette.plate,
+            onSurface = palette.inkPrimary,
+            surfaceVariant = palette.plateElevated,
+            onSurfaceVariant = palette.inkSecondary,
+            outline = palette.hairline,
+            error = palette.signalRed
+        )
+    } else {
+        lightColorScheme(
+            primary = palette.roseAccent,
+            onPrimary = Color.White,
+            secondary = palette.signalMint,
+            onSecondary = Color.White,
+            tertiary = palette.signalCyan,
+            background = palette.canvasStandby,
+            onBackground = palette.inkPrimary,
+            surface = palette.plate,
+            onSurface = palette.inkPrimary,
+            surfaceVariant = palette.plateElevated,
+            onSurfaceVariant = palette.inkSecondary,
+            outline = palette.hairline,
+            error = palette.signalRed
+        )
+    }
+
+    CompositionLocalProvider(LocalGlassPalette provides palette) {
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = typographyFor(palette),
+            content = content
+        )
+    }
 }

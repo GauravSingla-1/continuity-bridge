@@ -45,6 +45,8 @@ public final class BridgeCoordinator: ObservableObject {
     @Published public var peerName = "No Phone Linked"
     @Published public var batteryPct: Int = 100
     @Published public var isCharging = false
+    @Published public var macBatteryPct: Int?
+    @Published public var macIsCharging = false
     @Published public var rssiDbm: Int = -58
     @Published public var shizukuReady = false
     @Published public var appleIeActive = false
@@ -91,7 +93,9 @@ public final class BridgeCoordinator: ObservableObject {
     private var wifiMonitor: WiFiMonitor!
     private let hotspotConnector = HotspotAutoConnector()
     private let notifications = NotificationPresenter()
+    private let notchPill = NotchPillController()
     private let launchManager = LaunchAgentManager()
+    private var macBatteryMonitor: MacBatteryMonitor!
     private var pasteboardMonitor: PasteboardMonitor!
     private var otpInjector: OtpInjector!
     private let lanClient = LanTransferClient()
@@ -112,10 +116,24 @@ public final class BridgeCoordinator: ObservableObject {
             Task { @MainActor in
                 guard let self, self.clipboardSyncEnabled, self.isConnected else { return }
                 self.sendSyncPayload(msgType: msgType, payload: payload)
-                self.appendActivity(.clipboard, title: "Sent to Galaxy", subtitle: preview, copyableText: preview)
+                self.appendActivity(.clipboard, title: "Sent to Phone", subtitle: preview, copyableText: preview)
+                self.notchPill.present(.clipboardToPhone(preview: preview, isUrl: msgType == .handoffURL))
             }
         }
         self.otpInjector = OtpInjector(pasteboardMonitor: pasteboardMonitor, notifications: notifications)
+        self.notchPill.onRevealFile = { [weak self] url in
+            self?.revealFile(url)
+        }
+        self.macBatteryMonitor = MacBatteryMonitor { [weak self] snapshot in
+            Task { @MainActor in
+                guard let self else { return }
+                self.macBatteryPct = snapshot.percentage
+                self.macIsCharging = snapshot.isCharging
+                if self.isConnected {
+                    self.sendMacStatusToPhone(snapshot: snapshot)
+                }
+            }
+        }
 
         self.centralManager = CentralManager { [weak self] event in
             Task { @MainActor in self?.handleBleEvent(event) }
@@ -140,6 +158,7 @@ public final class BridgeCoordinator: ObservableObject {
         pasteboardMonitor.start()
         wifiMonitor.start()
         wifiLinkClient.start()
+        macBatteryMonitor.start()
         startIpcServer()
     }
 
@@ -210,6 +229,18 @@ public final class BridgeCoordinator: ObservableObject {
 
     public func requestStatus() {
         sendControlCommand(msgType: .cmdRequestStatus)
+        sendMacStatusToPhone()
+    }
+
+    private func sendMacStatusToPhone(snapshot: MacBatteryMonitor.Snapshot? = nil) {
+        let snap = snapshot ?? macBatteryMonitor.currentSnapshot()
+        var enc = TlvCodec.Encoder()
+        enc.putString(.deviceName, snap.deviceName)
+        if let pct = snap.percentage {
+            enc.putByte(.batteryPct, UInt8(clamping: pct))
+        }
+        enc.putBool(.isCharging, snap.isCharging)
+        sendControlCommand(msgType: .cmdPeerStatus, payload: enc.build())
     }
 
     public func toggleLaunchAtLogin(_ enabled: Bool) {
@@ -312,6 +343,8 @@ public final class BridgeCoordinator: ObservableObject {
             "peer": peerName,
             "battery": batteryPct,
             "charging": isCharging,
+            "mac_battery": macBatteryPct ?? -1,
+            "mac_charging": macIsCharging,
             "rssi": rssiDbm,
             "shizuku": shizukuReady,
             "apple_ie": appleIeActive,
@@ -412,6 +445,7 @@ public final class BridgeCoordinator: ObservableObject {
             lastError = nil
             recomputeLinkState()
             flushPendingControlCommandIfAny()
+            sendMacStatusToPhone()
             appendActivity(.system, title: "Connected over Wi-Fi", subtitle: "\(peerName) · \(host)")
             showToast("Connected to \(peerName)")
         case .disconnected:
@@ -448,6 +482,7 @@ public final class BridgeCoordinator: ObservableObject {
             switch sEvent {
             case .ready(let mtu):
                 flushPendingControlCommandIfAny()
+                sendMacStatusToPhone()
                 appendActivity(.system, title: "Bluetooth ready", subtitle: "MTU \(mtu)")
             case .rssiUpdated(let value):
                 rssiDbm = value
@@ -530,6 +565,7 @@ public final class BridgeCoordinator: ObservableObject {
             applyStateMachineEvent(.hotspotStopped)
             hotspotDragProgress = 0
             appendActivity(.hotspot, title: "Hotspot off", subtitle: "Power saved")
+            notchPill.present(.hotspotStopped)
             showToast("Hotspot off")
 
         case .evtHotspotError:
@@ -561,11 +597,12 @@ public final class BridgeCoordinator: ObservableObject {
             )
             appendActivity(
                 .clipboard,
-                title: type == .handoffURL ? "URL from Galaxy" : "Clipboard from Galaxy",
+                title: type == .handoffURL ? "URL from Phone" : "Copied from Phone",
                 subtitle: String(text.prefix(80)),
                 copyableText: text
             )
-            showToast(type == .handoffURL ? "URL copied from Galaxy" : "Copied from Galaxy")
+            notchPill.present(.clipboardFromPhone(preview: text, isUrl: type == .handoffURL))
+            showToast(type == .handoffURL ? "URL copied from Phone" : "Copied from Phone")
 
         case .otpEvent:
             guard let code = TlvCodec.string(tlvs, .otpCode) else { return }
@@ -577,6 +614,7 @@ public final class BridgeCoordinator: ObservableObject {
                 sha256: tlvs[ProtocolConstants.TlvTag.sha256.rawValue]
             )
             appendActivity(.otp, title: "OTP \(code) copied", subtitle: "From \(sender) · Cmd+V", copyableText: code)
+            notchPill.present(.otpCopied(code: code, sender: sender))
             showToast("OTP \(code) copied · Cmd+V")
 
         case .lanHandoffReq:
@@ -596,6 +634,7 @@ public final class BridgeCoordinator: ObservableObject {
             transferClearTask?.cancel()
             activeTransferFileName = offer.fileName
             activeTransferCompleted = false
+            notchPill.present(.fileReceiving(fileName: offer.fileName))
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
@@ -613,6 +652,7 @@ public final class BridgeCoordinator: ObservableObject {
                     )
                     self.activeTransferCompleted = true
                     self.rewardPulseToken &+= 1
+                    self.notchPill.present(.fileSaved(fileName: saved.lastPathComponent, filePath: saved.path))
                     self.showToast("Saved \(saved.lastPathComponent)")
                     self.transferClearTask = Task { @MainActor [weak self] in
                         try? await Task.sleep(nanoseconds: 2_600_000_000)
@@ -623,6 +663,7 @@ public final class BridgeCoordinator: ObservableObject {
                 } catch {
                     self.activeTransferFileName = nil
                     self.activeTransferCompleted = false
+                    self.notchPill.dismissNow()
                     self.lastError = error.localizedDescription
                     self.appendActivity(.file, title: "Transfer failed", subtitle: error.localizedDescription)
                     self.showToast("Transfer failed: \(error.localizedDescription)", isError: true)
@@ -708,6 +749,7 @@ public final class BridgeCoordinator: ObservableObject {
             lastHotspotRequestAt = Date()
             if !wifiPowerOn {
                 hotspotConnector.ensureWifiPowerOnAsync()
+                notchPill.present(.hotspotWakingWifi)
                 showToast("Turning on Mac Wi-Fi & Hotspot…")
             }
             var enc = TlvCodec.Encoder()
@@ -739,6 +781,7 @@ public final class BridgeCoordinator: ObservableObject {
                             self?.wifiLinkClient.handleNetworkChange()
                         }
                         self?.rewardPulseToken &+= 1
+                        self?.notchPill.present(.hotspotBeaming(ssid: joined))
                         self?.appendActivity(.hotspot, title: "Joined \(joined)", subtitle: "Connected to Hotspot")
                         self?.showToast("Connected · \(joined)")
                     case .failure(let error):

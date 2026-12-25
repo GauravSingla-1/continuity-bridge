@@ -41,19 +41,19 @@ public struct MenuBarView: View {
 
     private var accentColor: Color {
         if hotspotActive || (coordinator.isDraggingHotspot && coordinator.hotspotDragProgress > 0.55) {
-            return Color(red: 0.24, green: 0.94, blue: 0.58)
+            return Color(red: 0.24, green: 0.92, blue: 0.56)
         }
         if coordinator.isConnected {
-            return Color(red: 0.19, green: 0.86, blue: 0.52)
+            return Color(red: 0.92, green: 0.49, blue: 0.58) // Signature warm smoked-rose glass accent
         }
-        return Color(red: 0.36, green: 0.72, blue: 0.98)
+        return Color(red: 0.46, green: 0.74, blue: 0.96)
     }
 
     private var topCanvasColor: Color {
-        let baseR = coordinator.isConnected ? 0.055 : 0.060
-        let baseG = coordinator.isConnected ? 0.075 : 0.070
-        let baseB = coordinator.isConnected ? 0.072 : 0.095
-        let beamR = 0.040
+        let baseR = coordinator.isConnected ? 0.115 : 0.062
+        let baseG = coordinator.isConnected ? 0.068 : 0.068
+        let baseB = coordinator.isConnected ? 0.088 : 0.095
+        let beamR = 0.042
         let beamG = 0.165
         let beamB = 0.105
         let t = liveBeamFactor

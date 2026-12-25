@@ -20,6 +20,8 @@ import dev.continuitybridge.core.LinkTransport
 import dev.continuitybridge.core.ProtocolConstants
 import dev.continuitybridge.core.ShizukuHealth
 import dev.continuitybridge.core.TlvCodec
+import dev.continuitybridge.core.TlvCodec.getBoolean
+import dev.continuitybridge.core.TlvCodec.getByte
 import dev.continuitybridge.core.TlvCodec.getString
 import dev.continuitybridge.core.TlvCodec.getUInt64
 import dev.continuitybridge.daemon.LocalShellBridgeClient
@@ -441,7 +443,20 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
             tlvs.getString(ProtocolConstants.TlvTag.DEVICE_NAME)?.takeIf { it.isNotBlank() }?.let { macName ->
                 _uiState.update { it.copy(peerName = macName) }
             }
+            val macBattery = tlvs.getByte(ProtocolConstants.TlvTag.BATTERY_PCT)?.toInt()?.and(0xFF)?.coerceIn(0, 100)
+            val macCharging = tlvs.getBoolean(ProtocolConstants.TlvTag.IS_CHARGING)
+            if (macBattery != null || macCharging != null) {
+                _uiState.update { state ->
+                    state.copy(
+                        peerBatteryPct = macBattery ?: state.peerBatteryPct,
+                        peerIsCharging = macCharging ?: state.peerIsCharging
+                    )
+                }
+            }
             when (message.msgType) {
+                ProtocolConstants.MsgType.CMD_PEER_STATUS -> {
+                    // Handled cleanly above via DEVICE_NAME, BATTERY_PCT, and IS_CHARGING TLVs.
+                }
                 ProtocolConstants.MsgType.CMD_HOTSPOT_ON -> {
                     val timeout = tlvs.getUInt64(ProtocolConstants.TlvTag.TIMEOUT_MS)
                         ?: ProtocolConstants.DEFAULT_HOTSPOT_TIMEOUT_MS
@@ -541,13 +556,16 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
             else -> LinkTransport.NONE
         }
         _uiState.update { state ->
+            val nowConnected = transport != LinkTransport.NONE
             state.copy(
                 transport = transport,
-                linkState = if (transport != LinkTransport.NONE) BleLinkState.CONNECTED else BleLinkState.ADVERTISING,
+                linkState = if (nowConnected) BleLinkState.CONNECTED else BleLinkState.ADVERTISING,
                 peerName = peerName?.takeIf { it.isNotBlank() && it != "Mac" } ?: state.peerName ?: peerName,
                 peerAddress = peerAddress ?: state.peerAddress,
+                peerBatteryPct = if (nowConnected) state.peerBatteryPct else null,
+                peerIsCharging = if (nowConnected) state.peerIsCharging else false,
                 negotiatedMtu = mtu ?: state.negotiatedMtu,
-                lastError = if (transport != LinkTransport.NONE) null else state.lastError
+                lastError = if (nowConnected) null else state.lastError
             )
         }
     }

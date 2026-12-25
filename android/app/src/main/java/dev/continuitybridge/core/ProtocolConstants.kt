@@ -53,6 +53,7 @@ object ProtocolConstants {
         const val CMD_REQUEST_STATUS: Byte = 0x03
         const val CMD_START_LAN_SERVER: Byte = 0x04
         const val CMD_PING: Byte = 0x05
+        const val CMD_PEER_STATUS: Byte = 0x06
 
         const val EVT_STATUS: Byte = 0x10
         const val EVT_HOTSPOT_READY: Byte = 0x11

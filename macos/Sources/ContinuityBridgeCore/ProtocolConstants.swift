@@ -41,6 +41,7 @@ public enum ProtocolConstants {
         case cmdRequestStatus = 0x03
         case cmdStartLanServer = 0x04
         case cmdPing = 0x05
+        case cmdPeerStatus = 0x06
 
         case evtStatus = 0x10
         case evtHotspotReady = 0x11

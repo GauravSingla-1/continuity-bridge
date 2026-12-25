@@ -60,6 +60,8 @@ data class BridgeUiState(
     val rssiDbm: Int = -58,
     val batteryPct: Int = 100,
     val isCharging: Boolean = false,
+    val peerBatteryPct: Int? = null,
+    val peerIsCharging: Boolean = false,
     val backgroundBridgeReady: Boolean = false,
     val shizukuHealth: ShizukuHealth = ShizukuHealth.NOT_INSTALLED,
     val hotspotStatus: HotspotStatus = HotspotStatus.OFF,
@@ -84,4 +86,13 @@ data class BridgeUiState(
 ) {
     val isConnected: Boolean
         get() = transport != LinkTransport.NONE || linkState == BleLinkState.CONNECTED
+
+    /** Human-readable MacBook battery summary shown on the Android MacBook card (never falls back to phone battery). */
+    val macBatteryLabel: String
+        get() = when {
+            !isConnected -> "Keep your Mac nearby"
+            peerBatteryPct == null -> "Connected to Mac"
+            peerIsCharging -> "$peerBatteryPct% · Charging"
+            else -> "$peerBatteryPct% battery"
+        }
 }
