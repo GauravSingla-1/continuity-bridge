@@ -57,7 +57,16 @@ public final class BridgeCoordinator: ObservableObject {
     @Published public var showActivity = false
     @Published public var hotspotDragProgress: CGFloat = 0
     @Published public var isDraggingHotspot = false
+    @Published public var lastDragDetent: Int = 0
+    @Published public var rewardRingScale: CGFloat = 0.65
+    @Published public var rewardRingOpacity: Double = 0
+    @Published public var isHoveringSettings = false
+    @Published public var isHoveringActivity = false
+    @Published public var isHoveringRefresh = false
     @Published public var activities: [BridgeActivity] = []
+    @Published public var activeTransferFileName: String?
+    @Published public var activeTransferCompleted = false
+    @Published public var rewardPulseToken: Int = 0
     @Published public var lastError: String?
     @Published public var toastMessage: String?
     @Published public var toastIsError = false
@@ -66,6 +75,7 @@ public final class BridgeCoordinator: ObservableObject {
     private var stateMachine = HotspotStateMachine(debounceInterval: 5.0)
     private var debounceTask: Task<Void, Never>?
     private var hotspotTimeoutTask: Task<Void, Never>?
+    private var transferClearTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var lastWifiAssociated: Bool?
     private var lastWifiSSID: String?
@@ -583,26 +593,39 @@ public final class BridgeCoordinator: ObservableObject {
                 expectedSha256: tlvs[ProtocolConstants.TlvTag.sha256.rawValue],
                 sessionKey: tlvs[ProtocolConstants.TlvTag.lanKey.rawValue]
             )
-            showToast("Receiving \(offer.fileName)…")
-            Task {
+            transferClearTask?.cancel()
+            activeTransferFileName = offer.fileName
+            activeTransferCompleted = false
+            Task { @MainActor [weak self] in
+                guard let self else { return }
                 do {
-                    let saved = try await lanClient.fetch(offer: offer)
+                    let saved = try await self.lanClient.fetch(offer: offer)
                     var enc = TlvCodec.Encoder()
                     enc.putString(.oneTimeToken, token)
                     enc.putBool(.statusOk, true)
                     self.sendSyncPayload(msgType: .lanHandoffDone, payload: enc.build())
-                    notifications.showFileSavedBanner(fileName: saved.lastPathComponent)
-                    appendActivity(
+                    self.notifications.showFileSavedBanner(fileName: saved.lastPathComponent)
+                    self.appendActivity(
                         .file,
                         title: "Saved \(saved.lastPathComponent)",
                         subtitle: "Downloads · Click Show",
                         fileURL: saved
                     )
-                    showToast("Saved \(saved.lastPathComponent)")
+                    self.activeTransferCompleted = true
+                    self.rewardPulseToken &+= 1
+                    self.showToast("Saved \(saved.lastPathComponent)")
+                    self.transferClearTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 2_600_000_000)
+                        guard !Task.isCancelled else { return }
+                        self?.activeTransferFileName = nil
+                        self?.activeTransferCompleted = false
+                    }
                 } catch {
-                    lastError = error.localizedDescription
-                    appendActivity(.file, title: "Transfer failed", subtitle: error.localizedDescription)
-                    showToast("Transfer failed: \(error.localizedDescription)", isError: true)
+                    self.activeTransferFileName = nil
+                    self.activeTransferCompleted = false
+                    self.lastError = error.localizedDescription
+                    self.appendActivity(.file, title: "Transfer failed", subtitle: error.localizedDescription)
+                    self.showToast("Transfer failed: \(error.localizedDescription)", isError: true)
                 }
             }
 
@@ -715,8 +738,9 @@ public final class BridgeCoordinator: ObservableObject {
                         if self?.wifiConnected == false {
                             self?.wifiLinkClient.handleNetworkChange()
                         }
-                        self?.appendActivity(.hotspot, title: "Joined \(joined)", subtitle: "Connected to Galaxy Hotspot")
-                        self?.showToast("Joined \(joined)")
+                        self?.rewardPulseToken &+= 1
+                        self?.appendActivity(.hotspot, title: "Joined \(joined)", subtitle: "Connected to Hotspot")
+                        self?.showToast("Connected · \(joined)")
                     case .failure(let error):
                         self?.applyStateMachineEvent(.associationFailed(reason: error.localizedDescription))
                         self?.lastError = error.localizedDescription

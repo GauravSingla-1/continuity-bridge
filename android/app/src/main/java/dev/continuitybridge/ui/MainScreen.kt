@@ -1,7 +1,16 @@
 package dev.continuitybridge.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,12 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ContentPasteGo
-import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,26 +45,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import dev.continuitybridge.core.BridgeUiState
 import dev.continuitybridge.core.HotspotStatus
 import dev.continuitybridge.ui.components.BeamFileCard
 import dev.continuitybridge.ui.components.FloatingRewardToast
-import dev.continuitybridge.ui.components.MachinedPlate
-import dev.continuitybridge.ui.components.RowHairline
+import dev.continuitybridge.ui.components.RollingMetricText
 import dev.continuitybridge.ui.components.SettingsAndActivitySheet
 import dev.continuitybridge.ui.components.SlideToBeamHotspotLatch
-import dev.continuitybridge.ui.components.TactileToggleRow
-import dev.continuitybridge.ui.components.TransceiverHeroDeck
 import dev.continuitybridge.ui.components.rememberReducedMotion
 import dev.continuitybridge.ui.components.rememberTactileEngine
 import dev.continuitybridge.ui.theme.BridgeColors
 
 /**
- * Calm, zero-extra-app Continuity deck for Samsung Galaxy:
- * Once started, works silently in the background — even with the phone locked in your pocket.
+ * Minimalist anodized transceiver screen for Android.
+ * Removes permanent settings toggle clutter (Universal Clipboard & 2FA live quietly inside Settings),
+ * eliminates duplicate status boxes, and lets the hero state + ceramic slide-to-beam latch breathe.
  */
 @Composable
 fun MainScreen(
@@ -82,6 +93,8 @@ fun MainScreen(
 
     val reducedMotion = rememberReducedMotion()
     val tactile = rememberTactileEngine(soundEnabled = state.soundEffectsEnabled)
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isActiveOnScreen = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
 
     val canvasTop by animateColorAsState(
         targetValue = when {
@@ -102,58 +115,156 @@ fun MainScreen(
         label = "heroAccent"
     )
 
+    val waveProgress = if (!reducedMotion && isActiveOnScreen && (state.hotspotStatus == HotspotStatus.ACTIVE || state.hotspotStatus == HotspotStatus.STARTING || !state.isConnected)) {
+        val infinite = rememberInfiniteTransition(label = "heroRfWave")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2600, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "wave"
+        ).value
+    } else {
+        0.35f
+    }
+
+    val heroWord = when {
+        state.hotspotStatus == HotspotStatus.ACTIVE -> "Beaming"
+        state.hotspotStatus == HotspotStatus.STARTING -> "Starting"
+        state.isConnected -> "Linked"
+        else -> "Waiting"
+    }
+
+    val heroSubtitle = when {
+        state.hotspotStatus == HotspotStatus.ACTIVE ->
+            state.hotspotSsid ?: "Sharing internet"
+        state.isConnected ->
+            state.peerName ?: "Connected to Mac"
+        else ->
+            "Keep your Mac nearby"
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(canvasTop, BridgeColors.CanvasStandby)))
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 12.dp)
+                .padding(horizontal = 22.dp, vertical = 14.dp)
         ) {
-            // Minimal Header with unified ContinuityBridge brand mark
+            // 1. Quiet Whisper Top Bar
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                BrandMarkBadge(accent = heroAccent)
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(heroAccent)
+                )
+                Spacer(Modifier.width(9.dp))
+                Text(
+                    text = "Continuity",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = BridgeColors.InkPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                RollingMetricText(
+                    text = "${state.batteryPct}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = BridgeColors.InkSecondary,
+                    reducedMotion = reducedMotion
+                )
                 Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Continuity",
-                        style = MaterialTheme.typography.headlineLarge
-                    )
-                    Text(
-                        text = state.localDeviceName.uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BridgeColors.InkTertiary
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(BridgeColors.Plate)
+                        .border(1.dp, BridgeColors.RimHighlight, CircleShape)
+                        .clickable {
+                            tactile.tick()
+                            showSettingsSheet = true
+                        }
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "Settings",
+                        tint = BridgeColors.InkPrimary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-                HardwareIconButton(
-                    icon = Icons.Rounded.Tune,
-                    contentDescription = "Settings",
-                    onClick = {
-                        tactile.tick()
-                        showSettingsSheet = true
-                    }
-                )
             }
 
-            // Hero Deck (giant status + live battery + interactive magnetic puck)
-            TransceiverHeroDeck(
-                state = state,
-                accent = heroAccent,
-                reducedMotion = reducedMotion,
-                tactile = tactile,
-                onPulseBeacon = onPulseBeacon
-            )
+            // 2. Open Serene Hero Canvas (Tap to gently pulse/refresh Mac link)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(172.dp)
+                    .semantics {
+                        contentDescription = "$heroWord. $heroSubtitle. Tap to refresh connection."
+                        role = Role.Button
+                    }
+                    .clickable {
+                        tactile.confirm()
+                        onPulseBeacon()
+                    }
+            ) {
+                if (!reducedMotion && (state.hotspotStatus == HotspotStatus.ACTIVE || state.hotspotStatus == HotspotStatus.STARTING || !state.isConnected)) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val r1 = size.minDimension * (0.28f + waveProgress * 0.34f)
+                        val r2 = size.minDimension * (0.28f + ((waveProgress + 0.5f) % 1f) * 0.34f)
+                        drawCircle(
+                            color = heroAccent.copy(alpha = (1f - waveProgress) * 0.24f),
+                            radius = r1,
+                            center = center,
+                            style = Stroke(width = 1.2.dp.toPx())
+                        )
+                        drawCircle(
+                            color = heroAccent.copy(alpha = (1f - ((waveProgress + 0.5f) % 1f)) * 0.24f),
+                            radius = r2,
+                            center = center,
+                            style = Stroke(width = 1.2.dp.toPx())
+                        )
+                    }
+                }
 
-            // Signature Slide-to-Beam Instant Hotspot Latch (100% silent background toggle!)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    AnimatedContent(
+                        targetState = heroWord,
+                        transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(160)) },
+                        label = "heroStatus"
+                    ) { word ->
+                        Text(
+                            text = word,
+                            style = MaterialTheme.typography.displayLarge,
+                            color = BridgeColors.InkPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = heroSubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (state.hotspotStatus == HotspotStatus.ACTIVE) heroAccent else BridgeColors.InkSecondary
+                    )
+                }
+            }
+
+            // 3. Signature Machined Ceramic Slide-to-Beam Latch
             SlideToBeamHotspotLatch(
                 status = state.hotspotStatus,
                 ssid = state.hotspotSsid,
@@ -163,46 +274,7 @@ fun MainScreen(
                 onToggleHotspot = onToggleHotspot
             )
 
-            // Clean Sync Controls
-            MachinedPlate {
-                TactileToggleRow(
-                    icon = Icons.Rounded.ContentPasteGo,
-                    iconTint = BridgeColors.SignalCyan,
-                    title = "Universal Clipboard",
-                    subtitle = if (state.backgroundBridgeReady) {
-                        "Automatic two-way copy & paste in any app"
-                    } else {
-                        "Copy on Mac, paste here automatically"
-                    },
-                    checked = state.clipboardSyncEnabled,
-                    tactile = tactile,
-                    trailingActionLabel = if (!state.backgroundBridgeReady && state.isConnected) "Send" else null,
-                    onTrailingAction = onPushClipboard,
-                    onCheckedChange = onToggleClipboard
-                )
-                RowHairline()
-                TactileToggleRow(
-                    icon = Icons.Rounded.Key,
-                    iconTint = BridgeColors.SafetyOrange,
-                    title = "2FA Auto-Fill",
-                    subtitle = if (state.notificationListenerEnabled) {
-                        "SMS verification codes beam to Mac"
-                    } else {
-                        "Tap to allow SMS verification codes"
-                    },
-                    checked = state.otpSyncEnabled,
-                    tactile = tactile,
-                    onCheckedChange = { enabled ->
-                        if (enabled && !state.notificationListenerEnabled) {
-                            onOtpListenerAction()
-                        } else {
-                            onToggleOtp(enabled)
-                        }
-                    }
-                )
-            }
-
-            // Send Photo / File Card
+            // 4. Tactile Send Photo / File Card (with animated sweeping beam glow while transferring)
             BeamFileCard(
                 progress = state.activeTransferProgress,
                 label = state.activeTransferLabel,
@@ -218,7 +290,32 @@ fun MainScreen(
                 }
             )
 
-            Spacer(Modifier.height(64.dp))
+            // 5. Quiet Armed Capability Whisper (opens Settings if tapped)
+            Row(
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        tactile.tick()
+                        showSettingsSheet = true
+                    }
+                    .padding(vertical = 8.dp)
+            ) {
+                val activeFeatures = buildList {
+                    if (state.clipboardSyncEnabled) add("Clipboard")
+                    if (state.otpSyncEnabled && state.notificationListenerEnabled) add("2FA")
+                    add("File Drop")
+                }.joinToString("  ·  ")
+                Text(
+                    text = activeFeatures,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = BridgeColors.InkTertiary
+                )
+            }
+
+            Spacer(Modifier.height(48.dp))
         }
 
         FloatingRewardToast(
@@ -235,6 +332,15 @@ fun MainScreen(
             SettingsAndActivitySheet(
                 state = state,
                 tactile = tactile,
+                onToggleClipboard = onToggleClipboard,
+                onPushClipboard = onPushClipboard,
+                onToggleOtp = { enabled ->
+                    if (enabled && !state.notificationListenerEnabled) {
+                        onOtpListenerAction()
+                    } else {
+                        onToggleOtp(enabled)
+                    }
+                },
                 onPairBluetooth = {
                     showSettingsSheet = false
                     onPairBluetooth()
@@ -246,69 +352,5 @@ fun MainScreen(
                 onDismiss = { showSettingsSheet = false }
             )
         }
-    }
-}
-
-@Composable
-private fun BrandMarkBadge(accent: Color) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF212931), Color(0xFF0E1217))
-                )
-            )
-            .border(1.dp, BridgeColors.RimHighlight, RoundedCornerShape(12.dp))
-    ) {
-        Canvas(modifier = Modifier.size(26.dp)) {
-            val cy = size.height / 2f
-            val offset = size.width * 0.19f
-            val r = size.minDimension * 0.27f
-            val sw = size.minDimension * 0.11f
-            drawCircle(
-                color = BridgeColors.Ceramic,
-                radius = r,
-                center = Offset(size.width / 2f - offset, cy),
-                style = Stroke(width = sw)
-            )
-            drawCircle(
-                color = accent,
-                radius = r,
-                center = Offset(size.width / 2f + offset, cy),
-                style = Stroke(width = sw)
-            )
-            drawCircle(
-                color = accent,
-                radius = size.minDimension * 0.065f,
-                center = Offset(size.width / 2f, cy)
-            )
-        }
-    }
-}
-
-@Composable
-private fun HardwareIconButton(
-    icon: ImageVector,
-    contentDescription: String,
-    onClick: () -> Unit
-) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(BridgeColors.Plate)
-            .border(1.dp, BridgeColors.RimHighlight, CircleShape)
-            .clickable(onClick = onClick)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = BridgeColors.InkPrimary,
-            modifier = Modifier.size(20.dp)
-        )
     }
 }

@@ -574,11 +574,23 @@ fun SlideToBeamHotspotLatch(
     )
 
     val subtitle = when (status) {
-        HotspotStatus.ACTIVE -> "${ssid ?: "Hotspot active"} · Mac connected automatically"
-        HotspotStatus.STARTING -> "Activating silently…"
+        HotspotStatus.ACTIVE -> ssid ?: "Connected"
+        HotspotStatus.STARTING -> "Activating…"
         HotspotStatus.STOPPING -> "Turning off…"
-        HotspotStatus.ERROR -> "Reconnect phone to Mac installer once to activate"
-        HotspotStatus.OFF -> if (readyForSilentControl) "Ready · Mac can connect even while locked" else "Slide or control from Mac menu bar"
+        HotspotStatus.ERROR -> "Check connection"
+        HotspotStatus.OFF -> if (readyForSilentControl) "Ready" else "Slide to share"
+    }
+
+    val busyAngle = if (isBusy && !reducedMotion) {
+        val inf = rememberInfiniteTransition(label = "latchGlowAngle")
+        inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing)),
+            label = "angle"
+        ).value
+    } else {
+        0f
     }
 
     MachinedPlate(
@@ -590,25 +602,17 @@ fun SlideToBeamHotspotLatch(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isOn) BridgeColors.SignalMint else BridgeColors.PlateElevated)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.WifiTethering,
-                        contentDescription = null,
-                        tint = if (isOn) Color(0xFF041A0E) else BridgeColors.SignalMint,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Instant Hotspot", style = MaterialTheme.typography.titleMedium)
-                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
-                }
+                Text(
+                    "Instant Hotspot",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isOn) BridgeColors.SignalMint else BridgeColors.InkTertiary,
+                    maxLines = 1
+                )
             }
 
             Spacer(Modifier.height(14.dp))
@@ -619,7 +623,29 @@ fun SlideToBeamHotspotLatch(
                     .height(58.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(BridgeColors.TrackRecessed)
-                    .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
+                    .then(
+                        if (isBusy && !reducedMotion) {
+                            Modifier.drawWithContent {
+                                drawContent()
+                                rotate(busyAngle) {
+                                    drawRoundRect(
+                                        brush = Brush.sweepGradient(
+                                            listOf(
+                                                BridgeColors.SignalMint.copy(alpha = 0.1f),
+                                                BridgeColors.SignalMint,
+                                                Color.White.copy(alpha = 0.8f),
+                                                BridgeColors.SignalMint.copy(alpha = 0.1f)
+                                            )
+                                        ),
+                                        cornerRadius = CornerRadius(18.dp.toPx()),
+                                        style = Stroke(width = 2.dp.toPx())
+                                    )
+                                }
+                            }
+                        } else {
+                            Modifier.border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
+                        }
+                    )
                     .semantics {
                         contentDescription = if (isOn) "Hotspot on. Slide or tap to turn off." else "Hotspot off. Slide or tap to share internet."
                         role = Role.Switch
@@ -994,13 +1020,16 @@ fun FloatingRewardToast(
 }
 
 /**
- * Clean Settings sheet — zero extra apps, zero password typing, zero Accessibility hacks.
+ * Clean Settings sheet — houses Universal Clipboard, 2FA Auto-Fill, sounds, setup checks, and recent activity.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsAndActivitySheet(
     state: BridgeUiState,
     tactile: TactileEngine,
+    onToggleClipboard: (Boolean) -> Unit,
+    onPushClipboard: () -> Unit,
+    onToggleOtp: (Boolean) -> Unit,
     onPairBluetooth: () -> Unit,
     onOtpListenerAction: () -> Unit,
     onBatteryAction: () -> Unit,
@@ -1024,41 +1053,53 @@ fun SettingsAndActivitySheet(
                 .padding(horizontal = 20.dp, vertical = 6.dp)
         ) {
             Text("Settings", style = MaterialTheme.typography.titleLarge)
-            Text(
-                if (state.backgroundBridgeReady) {
-                    "Silent background control is active — you never need to open this app again."
-                } else {
-                    "Zero extra apps required. Works over Bluetooth & Wi-Fi."
-                },
-                style = MaterialTheme.typography.bodyMedium
-            )
+
+            MachinedPlate {
+                TactileToggleRow(
+                    icon = Icons.Rounded.ContentPasteGo,
+                    iconTint = BridgeColors.SignalCyan,
+                    title = "Universal Clipboard",
+                    subtitle = if (state.backgroundBridgeReady) {
+                        "Two-way copy & paste in any app"
+                    } else {
+                        "Copy on Mac, paste here automatically"
+                    },
+                    checked = state.clipboardSyncEnabled,
+                    tactile = tactile,
+                    trailingActionLabel = if (!state.backgroundBridgeReady && state.isConnected) "Send" else null,
+                    onTrailingAction = onPushClipboard,
+                    onCheckedChange = onToggleClipboard
+                )
+                RowHairline()
+                TactileToggleRow(
+                    icon = Icons.Rounded.Key,
+                    iconTint = BridgeColors.SafetyOrange,
+                    title = "2FA Auto-Fill",
+                    subtitle = if (state.notificationListenerEnabled) {
+                        "SMS verification codes beam to Mac"
+                    } else {
+                        "Tap to allow SMS verification codes"
+                    },
+                    checked = state.otpSyncEnabled,
+                    tactile = tactile,
+                    onCheckedChange = onToggleOtp
+                )
+                RowHairline()
+                TactileToggleRow(
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                    iconTint = BridgeColors.InkPrimary,
+                    title = "Tactile Sounds",
+                    subtitle = "Subtle audio clicks on controls",
+                    checked = state.soundEffectsEnabled,
+                    tactile = tactile,
+                    onCheckedChange = onToggleSounds
+                )
+            }
 
             MachinedPlate {
                 SetupStepRow(
-                    title = "Silent Hotspot & Clipboard",
-                    subtitle = if (state.backgroundBridgeReady) {
-                        "Active · Works even while your phone is locked"
-                    } else {
-                        "Run installer on Mac once to activate background engine"
-                    },
-                    actionChip = null,
-                    done = state.backgroundBridgeReady,
-                    tactile = tactile,
-                    onClick = {}
-                )
-                RowHairline()
-                SetupStepRow(
-                    title = "2FA Code Forwarding",
-                    subtitle = if (state.notificationListenerEnabled) "Active · SMS codes go straight to Mac" else "Tap to allow reading SMS verification codes",
-                    actionChip = if (state.notificationListenerEnabled) null else "Enable",
-                    done = state.notificationListenerEnabled,
-                    tactile = tactile,
-                    onClick = onOtpListenerAction
-                )
-                RowHairline()
-                SetupStepRow(
                     title = "Keep Running in Background",
-                    subtitle = if (state.batteryOptimizationIgnored) "Unrestricted · Stays connected" else "Allow unrestricted battery on Samsung",
+                    subtitle = if (state.batteryOptimizationIgnored) "Unrestricted · Stays connected" else "Allow unrestricted battery",
                     actionChip = if (state.batteryOptimizationIgnored) null else "Allow",
                     done = state.batteryOptimizationIgnored,
                     tactile = tactile,
@@ -1066,25 +1107,24 @@ fun SettingsAndActivitySheet(
                 )
                 RowHairline()
                 SetupStepRow(
-                    title = "Bluetooth Link (No Wi-Fi)",
-                    subtitle = "Pair Mac once so Hotspot, Clipboard & OTP work anywhere",
+                    title = "Bluetooth Link",
+                    subtitle = "Pair Mac once so Hotspot works offline",
                     actionChip = "Bluetooth",
                     done = state.transport == LinkTransport.BLE || state.transport == LinkTransport.WIFI_AND_BLE,
                     tactile = tactile,
                     onClick = onPairBluetooth
                 )
-            }
-
-            MachinedPlate {
-                TactileToggleRow(
-                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                    iconTint = BridgeColors.InkPrimary,
-                    title = "Tactile Click Sounds",
-                    subtitle = "Subtle audio ticks when sliding controls",
-                    checked = state.soundEffectsEnabled,
-                    tactile = tactile,
-                    onCheckedChange = onToggleSounds
-                )
+                if (!state.notificationListenerEnabled) {
+                    RowHairline()
+                    SetupStepRow(
+                        title = "2FA Code Access",
+                        subtitle = "Allow reading SMS verification codes",
+                        actionChip = "Enable",
+                        done = false,
+                        tactile = tactile,
+                        onClick = onOtpListenerAction
+                    )
+                }
             }
 
             if (state.activityFeed.isNotEmpty()) {
