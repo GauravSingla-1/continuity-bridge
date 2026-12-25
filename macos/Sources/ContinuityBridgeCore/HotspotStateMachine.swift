@@ -60,6 +60,10 @@ public struct HotspotStateMachine: Sendable, Equatable {
                     autoHotspotSuppressed = false
                     state = .connectedToHotspot(ssid: ssid)
                     return .none
+                case .requestingHotspot, .joiningHotspot:
+                    // Mac Wi-Fi may temporarily associate with a preferred network right after
+                    // powering on while Instant Hotspot is actively starting or joining.
+                    return .none
                 case .connectedToHotspot(let current) where current == ssid:
                     return .none
                 default:

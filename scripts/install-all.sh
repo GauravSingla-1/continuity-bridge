@@ -5,7 +5,6 @@ REPO_SLUG="GauravSingla-1/continuity-bridge"
 REPO_URL="https://github.com/${REPO_SLUG}.git"
 INSTALL_DIR="${HOME}/continuity-bridge"
 APK_URL="https://github.com/${REPO_SLUG}/releases/latest/download/ContinuityBridge-Android.apk"
-APK_FALLBACK_URL="https://github.com/${REPO_SLUG}/releases/latest/download/ContinuityBridge-debug.apk"
 TMP_APK="/tmp/ContinuityBridge-Android.apk"
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -57,11 +56,9 @@ if [ "${CONNECTED_COUNT}" -eq 0 ]; then
   adb connect "${CONN_ADDR}"
 fi
 
-# 5. Fetch prebuilt APK from GitHub Releases (fallback to debug APK, gh artifact, or local Gradle)
+# 5. Fetch prebuilt APK from GitHub Releases (fallback to gh artifact or local Gradle)
 echo "▸ Downloading prebuilt ContinuityBridge APK..."
 if curl -fsSL "${APK_URL}" -o "${TMP_APK}" && [ -s "${TMP_APK}" ]; then
-  APK_PATH="${TMP_APK}"
-elif curl -fsSL "${APK_FALLBACK_URL}" -o "${TMP_APK}" && [ -s "${TMP_APK}" ]; then
   APK_PATH="${TMP_APK}"
 elif command -v gh >/dev/null 2>&1 && gh run download -R "${REPO_SLUG}" -n ContinuityBridge-Android-APK -D /tmp/cb-apk >/dev/null 2>&1 && [ -f /tmp/cb-apk/ContinuityBridge-Android.apk ]; then
   APK_PATH="/tmp/cb-apk/ContinuityBridge-Android.apk"

@@ -11,6 +11,7 @@ import Foundation
 public final class WiFiMonitor: NSObject, CWEventDelegate, CLLocationManagerDelegate, @unchecked Sendable {
     public struct LinkSnapshot: Sendable {
         public let ssid: String?
+        public let isPowerOn: Bool
         public let isAssociated: Bool
         public let locationAuthorized: Bool
         public let localIPv4: String?
@@ -32,6 +33,7 @@ public final class WiFiMonitor: NSObject, CWEventDelegate, CLLocationManagerDele
     public func start() {
         client.delegate = self
         try? client.startMonitoringEvent(with: .linkDidChange)
+        try? client.startMonitoringEvent(with: .powerDidChange)
 
         pathMonitor.pathUpdateHandler = { [weak self] _ in
             guard let self else { return }
@@ -45,6 +47,7 @@ public final class WiFiMonitor: NSObject, CWEventDelegate, CLLocationManagerDele
     public func stop() {
         pathMonitor.cancel()
         try? client.stopMonitoringEvent(with: .linkDidChange)
+        try? client.stopMonitoringEvent(with: .powerDidChange)
         client.delegate = nil
     }
 
@@ -99,22 +102,30 @@ public final class WiFiMonitor: NSObject, CWEventDelegate, CLLocationManagerDele
         emitSnapshot(for: client.interface(withName: interfaceName))
     }
 
+    public func powerStateDidChangeForWiFiInterface(withName interfaceName: String) {
+        emitSnapshot(for: client.interface(withName: interfaceName))
+    }
+
     public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         emitSnapshot(for: client.interface())
     }
 
     private func emitSnapshot(for interface: CWInterface?) {
         let ifName = interface?.interfaceName ?? "en0"
-        let ssid = interface?.ssid()
-        let channel = interface?.wlanChannel()?.channelNumber
-        let ipv4 = ipv4Address(forInterface: ifName)
-        let associated = (ssid != nil && !(ssid?.isEmpty ?? true))
+        let powerOn = interface?.powerOn() ?? false
+        let ssid = powerOn ? interface?.ssid() : nil
+        let channel = powerOn ? interface?.wlanChannel()?.channelNumber : nil
+        let ipv4 = powerOn ? ipv4Address(forInterface: ifName) : nil
+        let associated = powerOn && (
+            (ssid != nil && !(ssid?.isEmpty ?? true))
             || channel != nil
             || (interface?.rssiValue() ?? 0) != 0
             || ipv4 != nil
+        )
         onLinkChanged(
             LinkSnapshot(
                 ssid: ssid,
+                isPowerOn: powerOn,
                 isAssociated: associated,
                 locationAuthorized: isLocationAuthorized,
                 localIPv4: ipv4,

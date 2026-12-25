@@ -39,6 +39,7 @@ public final class BridgeCoordinator: ObservableObject {
     @Published public var transportLabel = "Standby"
     @Published public var isScanning = false
     @Published public var bluetoothState: CBManagerState = .unknown
+    @Published public var wifiPowerOn = true
     @Published public var locationAuthorized = false
     @Published public var currentWifiSSID: String?
     @Published public var peerName = "No Phone Linked"
@@ -295,6 +296,7 @@ public final class BridgeCoordinator: ObservableObject {
             "wifi_link": wifiConnected,
             "ble_link": bleConnected,
             "bluetooth": bluetoothStateLabel,
+            "wifi_power": wifiPowerOn,
             "location_authorized": locationAuthorized,
             "current_wifi_ssid": currentWifiSSID ?? "",
             "peer": peerName,
@@ -618,8 +620,13 @@ public final class BridgeCoordinator: ObservableObject {
         lastWifiSSID = snapshot.ssid
         lastWifiIPv4 = snapshot.localIPv4
 
+        wifiPowerOn = snapshot.isPowerOn
         locationAuthorized = snapshot.locationAuthorized
         currentWifiSSID = snapshot.ssid
+
+        if !snapshot.isPowerOn {
+            previousHomeWifiSSID = nil
+        }
 
         if networkChanged {
             wifiLinkClient.handleNetworkChange()
@@ -635,7 +642,7 @@ public final class BridgeCoordinator: ObservableObject {
                 // SSID is nil when macOS Location Services is not yet authorized.
                 // Never clobber an active/joining hotspot state with a synthetic "Wi-Fi" SSID!
                 switch hotspotState {
-                case .joiningHotspot, .connectedToHotspot:
+                case .requestingHotspot, .joiningHotspot, .connectedToHotspot:
                     break
                 default:
                     applyStateMachineEvent(.wifiLinkChanged(ssid: "Wi-Fi", now: Date()))
@@ -643,7 +650,7 @@ public final class BridgeCoordinator: ObservableObject {
             }
             return
         }
-        guard autoHotspotEnabled, bleConnected, snapshot.locationAuthorized else {
+        guard autoHotspotEnabled, bleConnected, snapshot.locationAuthorized, snapshot.isPowerOn else {
             return
         }
         applyStateMachineEvent(.wifiLinkChanged(ssid: nil, now: Date()))
@@ -676,6 +683,10 @@ public final class BridgeCoordinator: ObservableObject {
 
         case .sendCommandHotspotOn:
             lastHotspotRequestAt = Date()
+            if !wifiPowerOn {
+                hotspotConnector.ensureWifiPowerOnAsync()
+                showToast("Turning on Mac Wi-Fi & Hotspot…")
+            }
             var enc = TlvCodec.Encoder()
             enc.putUInt64(.timeoutMs, ProtocolConstants.defaultHotspotTimeoutMs)
             sendControlCommand(msgType: .cmdHotspotOn, payload: enc.build())

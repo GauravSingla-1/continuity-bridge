@@ -52,14 +52,14 @@ struct TlvAndCryptoTests {
             #expect(plain == payload)
 
             var enc = TlvCodec.Encoder()
-            enc.putString(.lanIp, "10.119.192.231,192.168.1.20")
+            enc.putString(.lanIp, "10.0.0.2,192.168.1.20")
             enc.putUInt16(.lanPort, UInt16(40000 + i))
             enc.putString(.oneTimeToken, token)
             enc.putBytes(.lanKey, key)
             enc.putBytes(.sha256, CryptoBox.sha256(payload))
             let decoded = try TlvCodec.decode(enc.build())
             #expect(decoded[ProtocolConstants.TlvTag.lanKey.rawValue] == key)
-            #expect(TlvCodec.string(decoded, .lanIp) == "10.119.192.231,192.168.1.20")
+            #expect(TlvCodec.string(decoded, .lanIp) == "10.0.0.2,192.168.1.20")
             #expect(TlvCodec.uint16(decoded, .lanPort) == UInt16(40000 + i))
         }
     }

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   android:
@@ -20,7 +20,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Run Android unit tests & build APKs
+      - name: Run Android unit tests & build release APK
         working-directory: android
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -33,28 +33,13 @@ jobs:
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/cb-release.jks
             export ANDROID_KEYSTORE_PATH="/tmp/cb-release.jks"
           fi
-          ./gradlew testDebugUnitTest assembleRelease assembleDebug --no-daemon --console=plain
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon --console=plain
           cp app/build/outputs/apk/release/app-release.apk /tmp/ContinuityBridge-Android.apk
-          cp app/build/outputs/apk/debug/app-debug.apk /tmp/ContinuityBridge-debug.apk
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ContinuityBridge-Android-APK
-          path: |
-            /tmp/ContinuityBridge-Android.apk
-            /tmp/ContinuityBridge-debug.apk
-      - name: Publish prebuilt APKs to GitHub Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if gh release view v0.1.0-alpha >/dev/null 2>&1; then
-            gh release upload v0.1.0-alpha /tmp/ContinuityBridge-Android.apk /tmp/ContinuityBridge-debug.apk --clobber
-          else
-            gh release create v0.1.0-alpha /tmp/ContinuityBridge-Android.apk /tmp/ContinuityBridge-debug.apk \
-              --title "ContinuityBridge v0.1.0-alpha" \
-              --notes "Direct-install ContinuityBridge builds for macOS (.dmg / .zip) and Android (.apk)."
-          fi
+          path: /tmp/ContinuityBridge-Android.apk
 
   macos:
     name: macOS (Swift 6 + Swift Testing + DMG)
@@ -113,20 +98,38 @@ jobs:
           path: |
             /tmp/cb-macos-release/ContinuityBridge-macOS.dmg
             /tmp/cb-macos-release/ContinuityBridge-macOS.zip
-      - name: Publish macOS DMG & ZIP to GitHub Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+  publish:
+    name: Publish Release Assets
+    needs: [android, macos]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ContinuityBridge-Android-APK
+          path: /tmp/release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: ContinuityBridge-macOS-App
+          path: /tmp/release-assets
+      - name: Upload release builds to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v0.1.0-alpha >/dev/null 2>&1; then
-            gh release upload v0.1.0-alpha \
-              /tmp/cb-macos-release/ContinuityBridge-macOS.dmg \
-              /tmp/cb-macos-release/ContinuityBridge-macOS.zip \
+          if gh release view v0.1.0-alpha -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v0.1.0-alpha -R "${{ github.repository }}" \
+              /tmp/release-assets/ContinuityBridge-Android.apk \
+              /tmp/release-assets/ContinuityBridge-macOS.dmg \
+              /tmp/release-assets/ContinuityBridge-macOS.zip \
               --clobber
           else
-            gh release create v0.1.0-alpha \
-              /tmp/cb-macos-release/ContinuityBridge-macOS.dmg \
-              /tmp/cb-macos-release/ContinuityBridge-macOS.zip \
+            gh release create v0.1.0-alpha -R "${{ github.repository }}" \
+              /tmp/release-assets/ContinuityBridge-Android.apk \
+              /tmp/release-assets/ContinuityBridge-macOS.dmg \
+              /tmp/release-assets/ContinuityBridge-macOS.zip \
               --title "ContinuityBridge v0.1.0-alpha" \
               --notes "Direct-install ContinuityBridge builds for macOS (.dmg / .zip) and Android (.apk)."
           fi

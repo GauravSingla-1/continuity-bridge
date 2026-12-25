@@ -56,8 +56,8 @@ struct HotspotStateMachineTests {
     func manualOffSuppressesImmediateAutoHotspotReTriggerUntilWifiReturns() {
         var sm = HotspotStateMachine(debounceInterval: 5.0)
         _ = sm.handle(.manualToggleOn)
-        _ = sm.handle(.hotspotReady(ssid: "Galaxy S25 Ultra 58CE", passphrase: "pass"))
-        _ = sm.handle(.associationSucceeded(ssid: "Galaxy S25 Ultra 58CE"))
+        _ = sm.handle(.hotspotReady(ssid: "Android Hotspot", passphrase: "pass"))
+        _ = sm.handle(.associationSucceeded(ssid: "Android Hotspot"))
 
         // User explicitly clicks Hotspot OFF
         #expect(sm.handle(.manualToggleOff) == .sendCommandHotspotOff)
@@ -77,7 +77,7 @@ struct HotspotStateMachineTests {
     func staleAssociationFailureAfterManualOffIsIgnored() {
         var sm = HotspotStateMachine()
         _ = sm.handle(.manualToggleOn)
-        _ = sm.handle(.hotspotReady(ssid: "Galaxy S25 Ultra 58CE", passphrase: "pass"))
+        _ = sm.handle(.hotspotReady(ssid: "Android Hotspot", passphrase: "pass"))
         #expect(sm.handle(.manualToggleOff) == .sendCommandHotspotOff)
         #expect(sm.state == .idle)
 
@@ -90,9 +90,32 @@ struct HotspotStateMachineTests {
     func duplicateHotspotReadyWhileAlreadyConnectedIsNoOp() {
         var sm = HotspotStateMachine()
         _ = sm.handle(.manualToggleOn)
-        #expect(sm.handle(.hotspotReady(ssid: "Galaxy S25 Ultra 58CE", passphrase: "p")) == .associateToHotspot(ssid: "Galaxy S25 Ultra 58CE", passphrase: "p"))
-        _ = sm.handle(.associationSucceeded(ssid: "Galaxy S25 Ultra 58CE"))
-        #expect(sm.handle(.hotspotReady(ssid: "Galaxy S25 Ultra 58CE", passphrase: "p")) == .none)
-        #expect(sm.state == .connectedToHotspot(ssid: "Galaxy S25 Ultra 58CE"))
+        #expect(sm.handle(.hotspotReady(ssid: "Android Hotspot", passphrase: "p")) == .associateToHotspot(ssid: "Android Hotspot", passphrase: "p"))
+        _ = sm.handle(.associationSucceeded(ssid: "Android Hotspot"))
+        #expect(sm.handle(.hotspotReady(ssid: "Android Hotspot", passphrase: "p")) == .none)
+        #expect(sm.state == .connectedToHotspot(ssid: "Android Hotspot"))
+    }
+
+    @Test
+    func wifiAutoJoinAfterPowerOnDoesNotClobberActiveHotspotRequestOrJoin() {
+        var sm = HotspotStateMachine()
+        #expect(sm.handle(.manualToggleOn) == .sendCommandHotspotOn)
+        #expect(sm.state == .requestingHotspot)
+
+        // Mac Wi-Fi powers on and transiently auto-joins Home-5G while phone SoftAP is booting
+        #expect(sm.handle(.wifiLinkChanged(ssid: "Home-5G", now: Date())) == .none)
+        #expect(sm.state == .requestingHotspot)
+
+        // Phone reports SoftAP ready -> Mac still joins Android Hotspot cleanly
+        #expect(sm.handle(.hotspotReady(ssid: "Android Hotspot", passphrase: "pass")) == .associateToHotspot(ssid: "Android Hotspot", passphrase: "pass"))
+        #expect(sm.state == .joiningHotspot(ssid: "Android Hotspot", passphrase: "pass"))
+
+        // Another transient link event for Home-5G while joining must not abort joiningHotspot
+        #expect(sm.handle(.wifiLinkChanged(ssid: "Home-5G", now: Date())) == .none)
+        #expect(sm.state == .joiningHotspot(ssid: "Android Hotspot", passphrase: "pass"))
+
+        // Target hotspot association completes normally
+        #expect(sm.handle(.wifiLinkChanged(ssid: "Android Hotspot", now: Date())) == .none)
+        #expect(sm.state == .connectedToHotspot(ssid: "Android Hotspot"))
     }
 }
