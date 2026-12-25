@@ -1,5 +1,6 @@
 # Android / Gradle
 android/.gradle/
+android/.kotlin/
 android/local.properties
 android/app/build/
 android/build/
@@ -11,6 +12,9 @@ macos/.build/
 macos/.swiftpm/
 macos/*.xcodeproj/xcuserdata/
 .DS_Store
+
+# Local promo / video assets
+launch-video/
 
 # Secrets & Keystores
 *.jks

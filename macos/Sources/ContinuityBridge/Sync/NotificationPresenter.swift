@@ -31,7 +31,7 @@ public final class NotificationPresenter: @unchecked Sendable {
     public func showTestBanner() {
         guard isBundledApp else { return }
         let content = UNMutableNotificationContent()
-        content.title = "ContinuityBridge is ready"
+        content.title = "Continuity is ready"
         content.body = "2FA codes and file transfers will appear here."
         content.sound = .default
         let req = UNNotificationRequest(identifier: "test-\(Date().timeIntervalSince1970)", content: content, trigger: nil)

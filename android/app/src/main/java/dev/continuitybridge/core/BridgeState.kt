@@ -70,8 +70,15 @@ data class BridgeUiState(
     val companionAssociated: Boolean = false,
     val notificationListenerEnabled: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
+    val bluetoothOn: Boolean = true,
+    val wifiOn: Boolean = true,
+    val bluetoothPermissionGranted: Boolean = true,
+    val locationPermissionGranted: Boolean = true,
+    val postNotificationsPermissionGranted: Boolean = true,
     val clipboardSyncEnabled: Boolean = true,
     val otpSyncEnabled: Boolean = true,
+    val notificationSyncEnabled: Boolean = true,
+    val mirroredNotificationCount: Int = 0,
     val soundEffectsEnabled: Boolean = true,
     val localDeviceId: String = "",
     val localDeviceName: String = "Android",
@@ -87,10 +94,36 @@ data class BridgeUiState(
     val isConnected: Boolean
         get() = transport != LinkTransport.NONE || linkState == BleLinkState.CONNECTED
 
-    /** Human-readable MacBook battery summary shown on the Android MacBook card (never falls back to phone battery). */
+    val bleConnected: Boolean
+        get() = transport == LinkTransport.BLE || transport == LinkTransport.WIFI_AND_BLE
+
+    val wifiConnected: Boolean
+        get() = transport == LinkTransport.WIFI || transport == LinkTransport.WIFI_AND_BLE
+
+    /** Truthful cross-platform radio & permission readiness evaluated deterministically. */
+    val readiness: ConnectionReadiness
+        get() = ConnectionReadinessValidator.evaluate(
+            ConnectionReadinessInput(
+                platform = ReadinessPlatform.ANDROID,
+                bluetoothOn = bluetoothOn,
+                wifiOn = wifiOn,
+                bluetoothPermissionGranted = bluetoothPermissionGranted,
+                locationPermissionGranted = locationPermissionGranted,
+                notificationAccessGranted = notificationListenerEnabled,
+                isConnected = isConnected,
+                bleConnected = bleConnected,
+                wifiConnected = wifiConnected,
+                hotspotState = ReadinessHotspotState.fromHotspotStatus(hotspotStatus),
+                peerName = peerName,
+                hotspotSsid = hotspotSsid,
+                hotspotFailureReason = if (hotspotStatus == HotspotStatus.ERROR) lastError else null
+            )
+        )
+
+    /** Human-readable MacBook battery / truthful radio readiness summary shown on Android MacBook card. */
     val macBatteryLabel: String
         get() = when {
-            !isConnected -> "Keep your Mac nearby"
+            !isConnected -> readiness.subtitle
             peerBatteryPct == null -> "Connected to Mac"
             peerIsCharging -> "$peerBatteryPct% · Charging"
             else -> "$peerBatteryPct% battery"

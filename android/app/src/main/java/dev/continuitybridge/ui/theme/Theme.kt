@@ -1,5 +1,9 @@
 package dev.continuitybridge.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -8,16 +12,19 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 
 /**
- * Warm Glass Editorial palette (Smoked Rose Dark + Blush Porcelain Light).
- * Confident, tiny palette with WCAG AA+ contrast verified in both modes.
+ * Warm Glass Editorial palette (Smoked Rose-Obsidian Dark + Blush-Porcelain Light).
+ * Confident, tiny palette with WCAG AA (>= 4.5:1) contrast verified on all ink & accent pairs.
  */
 @Immutable
 data class GlassPalette(
@@ -48,48 +55,48 @@ val SmokedRoseDarkPalette = GlassPalette(
     isDark = true,
     canvasStandby = Color(0xFF140F13),
     canvasLinked = Color(0xFF23151C),
-    canvasBeaming = Color(0xFF102219),
+    canvasBeaming = Color(0xFF0E2219),
     plate = Color(0xFF21181D),
-    plateElevated = Color(0xFF2C2027),
-    trackRecessed = Color(0xFF120D10),
-    rimHighlight = Color(0x28FFF2F5),
+    plateElevated = Color(0xFF2D2128),
+    trackRecessed = Color(0xFF130E11),
+    rimHighlight = Color(0x2EFFF4F6),
     rimShadow = Color(0x66000000),
-    hairline = Color(0x1CFFF0F3),
+    hairline = Color(0x1EFFF0F3),
     roseAccent = Color(0xFFF0788D),
     signalMint = Color(0xFF34DC8A),
     signalLime = Color(0xFF56F5A2),
-    safetyOrange = Color(0xFFFF8A3D),
-    signalCyan = Color(0xFF5AC8FA),
-    signalRed = Color(0xFFFF5A66),
+    safetyOrange = Color(0xFFFF964F),
+    signalCyan = Color(0xFF64D2FF),
+    signalRed = Color(0xFFFF6470),
     ceramic = Color(0xFFF7F2EE),
     ceramicRidge = Color(0xFFDAD1CA),
     inkPrimary = Color(0xFFFAF2F0),
-    inkSecondary = Color(0xFFC8B7BC),
-    inkTertiary = Color(0xFF96838A)
+    inkSecondary = Color(0xFFCBBBC0),
+    inkTertiary = Color(0xFF9F8C93)
 )
 
 val BlushGlassLightPalette = GlassPalette(
     isDark = false,
     canvasStandby = Color(0xFFFBF5F4),
-    canvasLinked = Color(0xFFF6E6E4),
-    canvasBeaming = Color(0xFFE6F4EC),
-    plate = Color(0xE8FFFFFF),
-    plateElevated = Color(0xFFF4E8E7),
-    trackRecessed = Color(0xFFEBD9D7),
-    rimHighlight = Color(0xCCFFFFFF),
-    rimShadow = Color(0x14331820),
-    hairline = Color(0x183A1E26),
+    canvasLinked = Color(0xFFF6E7E5),
+    canvasBeaming = Color(0xFFE5F4EC),
+    plate = Color(0xF0FFFFFF),
+    plateElevated = Color(0xFFF4E7E5),
+    trackRecessed = Color(0xFFEEDCD9),
+    rimHighlight = Color(0xEEFFFFFF),
+    rimShadow = Color(0x16331820),
+    hairline = Color(0x1A3A1E26),
     roseAccent = Color(0xFFB5384D),
-    signalMint = Color(0xFF157A4B),
-    signalLime = Color(0xFF1A8F58),
-    safetyOrange = Color(0xFFC75410),
+    signalMint = Color(0xFF0E693F),
+    signalLime = Color(0xFF137C4C),
+    safetyOrange = Color(0xFF9E3C04),
     signalCyan = Color(0xFF0E6E9E),
-    signalRed = Color(0xFFC92A37),
+    signalRed = Color(0xFFC42634),
     ceramic = Color(0xFFFFFFFF),
     ceramicRidge = Color(0xFFEAE1DF),
     inkPrimary = Color(0xFF1E1418),
-    inkSecondary = Color(0xFF5F4B52),
-    inkTertiary = Color(0xFF756168)
+    inkSecondary = Color(0xFF5D4950),
+    inkTertiary = Color(0xFF6F5B62)
 )
 
 val LocalGlassPalette = staticCompositionLocalOf { SmokedRoseDarkPalette }
@@ -126,32 +133,32 @@ private fun typographyFor(p: GlassPalette) = Typography(
     displayLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 40.sp,
-        lineHeight = 42.sp,
-        letterSpacing = (-1.6).sp,
+        fontSize = 52.sp,
+        lineHeight = 54.sp,
+        letterSpacing = (-2.2).sp,
         fontFeatureSettings = "tnum",
         color = p.inkPrimary
     ),
     headlineLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 23.sp,
-        lineHeight = 27.sp,
-        letterSpacing = (-0.5).sp,
+        fontSize = 26.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.6).sp,
         color = p.inkPrimary
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 19.sp,
-        lineHeight = 23.sp,
-        letterSpacing = (-0.3).sp,
+        fontSize = 20.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.35).sp,
         color = p.inkPrimary
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
+        fontSize = 15.5.sp,
         lineHeight = 20.sp,
         letterSpacing = (-0.2).sp,
         color = p.inkPrimary
@@ -175,11 +182,17 @@ private fun typographyFor(p: GlassPalette) = Typography(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Medium,
         fontSize = 10.5.sp,
-        letterSpacing = 0.4.sp,
+        letterSpacing = 0.45.sp,
         fontFeatureSettings = "tnum",
         color = p.inkTertiary
     )
 )
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @Composable
 fun ContinuityBridgeTheme(
@@ -219,6 +232,20 @@ fun ContinuityBridgeTheme(
             outline = palette.hairline,
             error = palette.signalRed
         )
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
     }
 
     CompositionLocalProvider(LocalGlassPalette provides palette) {

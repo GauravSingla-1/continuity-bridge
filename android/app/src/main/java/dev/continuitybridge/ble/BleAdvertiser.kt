@@ -44,15 +44,19 @@ class BleAdvertiser(
 
     @SuppressLint("MissingPermission")
     fun start() {
-        if (isAdvertising) return
         val btManager = context.getSystemService(BluetoothManager::class.java) ?: return
         val adapter = btManager.adapter ?: return
         if (!adapter.isEnabled) {
+            isAdvertising = false
+            advertiser = null
             onStateChanged(false, "Bluetooth is turned off")
             return
         }
+        if (isAdvertising && advertiser != null) return
         val leAdvertiser = adapter.bluetoothLeAdvertiser
         if (leAdvertiser == null) {
+            isAdvertising = false
+            advertiser = null
             onStateChanged(false, "BLE peripheral advertising unsupported on this device")
             return
         }
@@ -85,14 +89,17 @@ class BleAdvertiser(
 
     @SuppressLint("MissingPermission")
     fun stop() {
-        if (!isAdvertising && advertiser == null) return
+        val wasActive = isAdvertising || advertiser != null
         runCatching {
             advertiser?.stopAdvertising(advertiseCallback)
         }.onFailure { err ->
             Log.w(TAG, "Error stopping advertising: ${err.message}")
         }
+        advertiser = null
         isAdvertising = false
-        onStateChanged(false, null)
+        if (wasActive) {
+            onStateChanged(false, null)
+        }
     }
 
     companion object {

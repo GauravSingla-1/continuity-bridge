@@ -111,11 +111,11 @@ class HotspotController(
             }
         }
 
-        _status.value = HotspotStatus.ERROR
+        _status.value = HotspotStatus.OFF
         EnableResult(
             success = false,
             errorCode = ProtocolConstants.ErrorCode.SHIZUKU_DOWN,
-            errorMessage = "Run ./scripts/start-phone-bridge.sh from Mac to activate silent background control"
+            errorMessage = "Open Hotspot on your phone to connect"
         )
     }
 

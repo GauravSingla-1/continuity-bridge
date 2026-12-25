@@ -114,4 +114,65 @@ struct NotchPillAndUiTests {
         #expect(TlvCodec.bool(decoded, .isCharging) == true)
         #expect(ProtocolConstants.MsgType.cmdPeerStatus.rawValue == 0x06)
     }
+
+    // UX Case 11: Opening the menu bar popover suppresses all Notch Pill presentations and never queues stale events.
+    @Test
+    func notchPillSuppressedWhilePopoverIsOpenNeverQueuesStaleEvents() {
+        var sm = NotchPillStateMachine()
+        #expect(!sm.isSuppressed)
+        #expect(sm.setSuppressed(true) == .none)
+        #expect(sm.isSuppressed)
+
+        let events: [NotchPillItem] = [
+            NotchPillItem(kind: .hotspotWakingWifi),
+            NotchPillItem(kind: .hotspotBeaming(ssid: "Galaxy S25 Ultra")),
+            NotchPillItem(kind: .clipboardFromPhone(preview: "https://example.com", isUrl: true)),
+            NotchPillItem(kind: .otpCopied(code: "842916", sender: "Chase")),
+            NotchPillItem(kind: .fileReceiving(fileName: "IMG_4821.heic"))
+        ]
+        for item in events {
+            #expect(sm.present(item) == .none)
+            #expect(sm.currentItem == nil)
+        }
+
+        // Closing popover must NOT replay stale events that happened while open
+        #expect(sm.setSuppressed(false) == .none)
+        #expect(!sm.isSuppressed)
+        #expect(sm.currentItem == nil)
+    }
+
+    // UX Case 12: Opening the popover over an active or hovered Notch Pill immediately dismisses it and clears hover state.
+    @Test
+    func notchPillImmediatelyDismissesActiveOrHoveredPillWhenPopoverOpens() {
+        var sm = NotchPillStateMachine()
+        let waking = NotchPillItem(kind: .hotspotWakingWifi)
+        #expect(sm.present(waking) == .show(waking, dismissAfter: nil))
+        #expect(sm.setHovered(true) == .cancelDismiss)
+        #expect(sm.isHovered)
+
+        #expect(sm.setSuppressed(true) == .hide)
+        #expect(sm.isSuppressed)
+        #expect(sm.currentItem == nil)
+        #expect(!sm.isHovered)
+
+        // Idempotent while already suppressed and empty
+        #expect(sm.setSuppressed(true) == .none)
+    }
+
+    // UX Case 13: After closing the popover, new background events present normally with full hover/dismiss lifecycle.
+    @Test
+    func notchPillResumesNormalPresentationAfterPopoverCloses() {
+        var sm = NotchPillStateMachine()
+        #expect(sm.setSuppressed(true) == .none)
+        #expect(sm.present(NotchPillItem(kind: .hotspotWakingWifi)) == .none)
+
+        #expect(sm.setSuppressed(false) == .none)
+        #expect(!sm.isSuppressed)
+
+        let clip = NotchPillItem(kind: .clipboardFromPhone(preview: "resumed clip", isUrl: false))
+        #expect(sm.present(clip) == .show(clip, dismissAfter: 3.0))
+        #expect(sm.currentItem == clip)
+        #expect(sm.dismissTimerFired() == .hide)
+        #expect(sm.currentItem == nil)
+    }
 }

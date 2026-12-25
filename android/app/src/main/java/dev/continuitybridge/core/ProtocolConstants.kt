@@ -67,6 +67,11 @@ object ProtocolConstants {
 
         const val LAN_HANDOFF_REQ: Byte = 0x30
         const val LAN_HANDOFF_DONE: Byte = 0x31
+
+        const val CMD_NOTIFICATION_POSTED: Byte = 0x40
+        const val CMD_NOTIFICATION_REMOVED: Byte = 0x41
+        const val CMD_NOTIFICATION_DISMISS: Byte = 0x42
+        const val CMD_NOTIFICATION_SNAPSHOT: Byte = 0x43
     }
 
     // TLV Tags
@@ -100,6 +105,12 @@ object ProtocolConstants {
         const val STATUS_OK: Byte = 0x27
         const val IS_CHARGING: Byte = 0x28
         const val LAN_KEY: Byte = 0x29
+        const val NOTIFICATION_ACCESS_OK: Byte = 0x2A
+        const val NOTIFICATION_SYNC_ENABLED: Byte = 0x2B
+        const val NOTIFICATION_JSON: Byte = 0x2C
+        const val NOTIFICATION_ID: Byte = 0x2D
+        const val PEER_WIFI_ON: Byte = 0x2E
+        const val PEER_BLUETOOTH_ON: Byte = 0x2F
     }
 
     object HotspotStateCode {

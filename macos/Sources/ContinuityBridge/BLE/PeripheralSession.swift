@@ -236,18 +236,28 @@ extension PeripheralSession: CBPeripheralDelegate {
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard let error else { return }
-        logger.warning("BLE write error on \(characteristic.uuid.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
         let uuid = characteristic.uuid.uuidString.uppercased()
+        guard let error else {
+            // Clear stale write cache on successful ACK so a later error never replays an old command.
+            if uuid == ProtocolConstants.controlCmdUUIDString {
+                lastControlWrite = nil
+            } else if uuid == ProtocolConstants.syncRxUUIDString {
+                lastSyncWrite = nil
+            }
+            return
+        }
+        logger.warning("BLE write error on \(characteristic.uuid.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        // Let BridgeCoordinator own single-path failover (Wi-Fi if available, else re-queue on BLE once)
+        // and coalesce rediscoverServices so N failed chunks never trigger N rediscoveries or double-delivery.
+        if !isRediscovering {
+            rediscoverServices()
+        }
         if uuid == ProtocolConstants.controlCmdUUIDString, let pending = lastControlWrite {
             lastControlWrite = nil
-            pendingControlQueue.append(pending)
             onEvent(.writeFailed(isControl: true, msgType: pending.0, payload: pending.1))
         } else if uuid == ProtocolConstants.syncRxUUIDString, let pending = lastSyncWrite {
             lastSyncWrite = nil
-            pendingSyncQueue.append(pending)
             onEvent(.writeFailed(isControl: false, msgType: pending.0, payload: pending.1))
         }
-        rediscoverServices()
     }
 }

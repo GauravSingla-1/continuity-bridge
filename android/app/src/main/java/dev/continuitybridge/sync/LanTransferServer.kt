@@ -31,7 +31,8 @@ class LanTransferServer(
     private val preferHotspotSubnet: () -> Boolean = { false },
     private val onProgress: (Float, String) -> Unit = { _, _ -> },
     private val onComplete: (String) -> Unit = {},
-    private val onTimeout: (String) -> Unit = {}
+    private val onTimeout: (String) -> Unit = {},
+    private val onError: (String, String) -> Unit = { _, _ -> }
 ) {
     data class HandoffOffer(
         val ip: String,
@@ -61,11 +62,15 @@ class LanTransferServer(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var serverSocket: ServerSocket? = null
-    private var activeToken: String? = null
+    private val stateLock = Any()
+    @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var activeToken: String? = null
+    @Volatile private var activeFileName: String? = null
     private var acceptJob: Job? = null
     private var idleTimerJob: Job? = null
+    private var verifyGraceJob: Job? = null
     private val consumed = AtomicBoolean(false)
+    private val finalized = AtomicBoolean(false)
 
     fun startOffer(
         data: ByteArray,
@@ -91,24 +96,36 @@ class LanTransferServer(
         val fingerprint = CryptoBox.sha256("continuity-lan:$token:$localIp".toByteArray(StandardCharsets.UTF_8))
 
         val socket = runCatching { ServerSocket(0, 2) }.getOrNull() ?: return null
-        serverSocket = socket
-        activeToken = token
-        consumed.set(false)
+        synchronized(stateLock) {
+            serverSocket = socket
+            activeToken = token
+            activeFileName = fileName
+            consumed.set(false)
+            finalized.set(false)
+        }
 
         acceptJob = scope.launch {
             onProgress(0.08f, "Beaming $fileName…")
-            while (!socket.isClosed && !consumed.get()) {
+            while (!socket.isClosed && !consumed.get() && activeToken == token) {
                 val client = runCatching { socket.accept() }.getOrNull() ?: break
-                handleClient(client, token, wireBytes, contentType, fileName, CryptoBox.toHex(rawSha256), encrypted)
+                runCatching {
+                    handleClient(client, token, wireBytes, contentType, fileName, CryptoBox.toHex(rawSha256), encrypted)
+                }.onFailure { err ->
+                    Log.w(TAG, "LAN transfer interrupted for $fileName: ${err.message}")
+                    if (activeToken == token && finalized.compareAndSet(false, true)) {
+                        onError(fileName, "Wi-Fi interrupted during transfer")
+                    }
+                    stopIfTokenMatches(token)
+                }
             }
         }
 
         idleTimerJob = scope.launch {
             delay(ProtocolConstants.LAN_SERVER_IDLE_TIMEOUT_MS)
-            if (!consumed.get()) {
+            if (activeToken == token && !consumed.get() && finalized.compareAndSet(false, true)) {
                 Log.i(TAG, "Ephemeral LAN server idle timeout; tearing down")
                 onTimeout(fileName)
-                stop()
+                stopIfTokenMatches(token)
             }
         }
 
@@ -126,21 +143,47 @@ class LanTransferServer(
         )
     }
 
-    fun handleHandoffDone(token: String?) {
-        if (token != null && activeToken != null && constantTimeEquals(token, activeToken!!)) {
-            Log.i(TAG, "Received LAN_HANDOFF_DONE; shutting down ephemeral server")
-            stop()
+    fun handleHandoffDone(token: String?, statusOk: Boolean = true) {
+        val currentToken = activeToken
+        val currentFile = activeFileName ?: "file"
+        if (token != null && currentToken != null && constantTimeEquals(token, currentToken)) {
+            Log.i(TAG, "Received LAN_HANDOFF_DONE (ok=$statusOk); shutting down ephemeral server")
+            if (finalized.compareAndSet(false, true)) {
+                if (statusOk) {
+                    onComplete(currentFile)
+                } else {
+                    onError(currentFile, "Mac couldn't verify $currentFile")
+                }
+            }
+            stopIfTokenMatches(currentToken)
+        }
+    }
+
+    fun stopIfTokenMatches(token: String) {
+        synchronized(stateLock) {
+            if (activeToken == token) {
+                stopLocked()
+            }
         }
     }
 
     fun stop() {
+        synchronized(stateLock) {
+            stopLocked()
+        }
+    }
+
+    private fun stopLocked() {
         idleTimerJob?.cancel()
         idleTimerJob = null
+        verifyGraceJob?.cancel()
+        verifyGraceJob = null
         acceptJob?.cancel()
         acceptJob = null
         runCatching { serverSocket?.close() }
         serverSocket = null
         activeToken = null
+        activeFileName = null
     }
 
     private fun handleClient(
@@ -153,6 +196,7 @@ class LanTransferServer(
         encrypted: Boolean
     ) {
         socket.use { client ->
+            runCatching { client.soTimeout = CLIENT_SOCKET_TIMEOUT_MS }
             val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII))
             val requestLine = reader.readLine() ?: return
             var tokenHeader: String? = null
@@ -180,13 +224,15 @@ class LanTransferServer(
                 return
             }
 
+            val safeContentType = contentType.replace("\r", "").replace("\n", "").ifBlank { "application/octet-stream" }
+            val safeFileName = fileName.replace("\r", "").replace("\n", "").ifBlank { "transfer.bin" }
             val encHeader = if (encrypted) "X-Continuity-Enc: aes-256-gcm-v1\r\n" else ""
             val headers = buildString {
                 append("HTTP/1.1 200 OK\r\n")
-                append("Content-Type: $contentType\r\n")
+                append("Content-Type: $safeContentType\r\n")
                 append("Content-Length: ${body.size}\r\n")
                 append("X-Continuity-Sha256: $rawSha256Hex\r\n")
-                append("X-Continuity-Filename: ${fileName.replace("\r", "").replace("\n", "")}\r\n")
+                append("X-Continuity-Filename: $safeFileName\r\n")
                 append(encHeader)
                 append("Connection: close\r\n\r\n")
             }
@@ -201,9 +247,22 @@ class LanTransferServer(
                 onProgress(sent.toFloat() / body.size.toFloat(), "Sending $fileName…")
             }
             out.flush()
-            onComplete(fileName)
-            Log.i(TAG, "Delivered $fileName (${body.size}B); closing ephemeral LAN server")
-            stop()
+            onProgress(0.96f, "Verifying $fileName…")
+            Log.i(TAG, "Delivered $fileName (${body.size}B); awaiting Mac LAN_HANDOFF_DONE verification")
+            runCatching {
+                synchronized(stateLock) {
+                    if (activeToken == expectedToken) {
+                        serverSocket?.close()
+                    }
+                }
+            }
+            verifyGraceJob = scope.launch {
+                delay(VERIFY_GRACE_TIMEOUT_MS)
+                if (activeToken == expectedToken && finalized.compareAndSet(false, true)) {
+                    onComplete(fileName)
+                    stopIfTokenMatches(expectedToken)
+                }
+            }
         }
     }
 
@@ -214,33 +273,43 @@ class LanTransferServer(
         val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
         val hotspotIps = mutableListOf<String>()
         val wifiIps = mutableListOf<String>()
-        val otherIps = mutableListOf<String>()
+        val wiredIps = mutableListOf<String>()
         while (interfaces.hasMoreElements()) {
             val iface = interfaces.nextElement()
             if (!iface.isUp || iface.isLoopback) continue
+            val name = iface.name.lowercase()
             val addrs = iface.inetAddresses
             while (addrs.hasMoreElements()) {
                 val addr = addrs.nextElement()
                 if (addr is Inet4Address && !addr.isLoopbackAddress) {
                     val ip = addr.hostAddress ?: continue
-                    val name = iface.name.lowercase()
+                    if (ip.startsWith("169.254.")) continue
                     when {
                         name.startsWith("swlan") || name.startsWith("ap") -> hotspotIps.add(ip)
-                        name.startsWith("wlan") -> wifiIps.add(ip)
-                        else -> otherIps.add(ip)
+                        name.startsWith("wlan") || name.startsWith("wlp") -> wifiIps.add(ip)
+                        isAllowedWiredOrHostLanInterface(name) -> wiredIps.add(ip)
+                        // Explicitly exclude cellular (rmnet*, ccmni*, pdp*, wwan*, clat*) and VPN (tun*, utun*, ppp*)
                     }
                 }
             }
         }
         val ordered = if (preferHotspotSubnet()) {
-            (hotspotIps + wifiIps + otherIps).distinct()
+            (hotspotIps + wifiIps + wiredIps).distinct()
         } else {
-            (wifiIps + hotspotIps + otherIps).distinct()
+            (wifiIps + hotspotIps + wiredIps).distinct()
         }
         return ordered.takeIf { it.isNotEmpty() }?.joinToString(",")
     }
 
+    private fun isAllowedWiredOrHostLanInterface(name: String): Boolean =
+        name.startsWith("eth") ||
+            name.startsWith("rndis") ||
+            name.startsWith("usb") ||
+            name.startsWith("en")
+
     companion object {
         private const val TAG = "LanTransferServer"
+        private const val CLIENT_SOCKET_TIMEOUT_MS = 15_000
+        private const val VERIFY_GRACE_TIMEOUT_MS = 4_000L
     }
 }

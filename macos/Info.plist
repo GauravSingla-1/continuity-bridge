@@ -4,10 +4,12 @@
 <dict>
     <key>CFBundleIdentifier</key>
     <string>dev.continuitybridge.macos</string>
+    <key>CFBundleExecutable</key>
+    <string>ContinuityBridge</string>
     <key>CFBundleName</key>
     <string>ContinuityBridge</string>
     <key>CFBundleDisplayName</key>
-    <string>ContinuityBridge</string>
+    <string>Continuity</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleShortVersionString</key>
@@ -21,11 +23,11 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>ContinuityBridge uses Bluetooth LE as its always-on, encrypted control plane to connect to your Android phone with minimal battery usage.</string>
+    <string>Continuity uses Bluetooth LE as its always-on, encrypted control plane to connect to your Android phone with minimal battery usage.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>macOS 14+ requires Location access so CoreWLAN can read your current Wi-Fi SSID and automatically switch to your Android Instant Hotspot when offline.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>ContinuityBridge discovers your Galaxy phone on local Wi-Fi and transfers files over an encrypted ephemeral LAN link.</string>
+    <string>Continuity discovers your Android phone on local Wi-Fi and transfers files over an encrypted ephemeral LAN link.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_continuitybridge._tcp</string>

@@ -2,10 +2,10 @@
   <img src="docs/assets/app-icon.png" width="108" height="108" alt="ContinuityBridge icon" />
 </p>
 
-<h1 align="center">ContinuityBridge</h1>
+<h1 align="center">Continuity</h1>
 
 <p align="center">
-  <strong>Apple-style Instant Hotspot, Universal Clipboard, 2FA SMS autofill, and local file handoff between Android and macOS.</strong><br/>
+  <strong>Apple-style Instant Hotspot, Universal Clipboard, Live Notification Mirroring, MacBook Notch Pill, 2FA SMS autofill, and local file handoff between Android and macOS.</strong><br/>
   No root, no SIP disable, no cloud relay, and no extra helper apps like Shizuku.
 </p>
 
@@ -29,20 +29,31 @@ Most workarounds either required rooting the phone, keeping a third-party app li
 
 ### macOS Menu Bar
 
-![ContinuityBridge macOS menu bar app showing Linked activity view and Beaming Instant Hotspot](docs/screenshots/macos-menubar.png)
+![Continuity macOS menu bar popover showing Linked smoked-rose view and Beaming Instant Hotspot with live file transfer](docs/screenshots/macos-menubar.png)
+
+### MacBook Notch Pill
+
+![Continuity MacBook Notch Pill blooming for mirrored WhatsApp messages and 1-tap 2FA verification codes](docs/screenshots/macos-notch.png)
+
+### Continuity Hub Window (Notifications, Clipboard & Transfers)
+
+![Continuity macOS Hub window showing live mirrored Android notifications, 2FA codes, and encrypted local LAN file transfers](docs/screenshots/macos-hub.png)
 
 ### Android Companion
 
-![ContinuityBridge Android companion app showing Linked and Beaming Instant Hotspot states](docs/screenshots/android-app.png)
+![Continuity Android companion app showing Linked MacBook battery gauge, file handoff, clipboard bridge, and settings](docs/screenshots/android-app.png)
 
 ---
 
 ## What it does
 
-- **Instant Hotspot (works offline, screen locked):** Flip your phone's hotspot on and join it from the Mac menu bar over Bluetooth LE, even when there is no Wi-Fi around. Injects Apple's `0xDD` hotspot vendor IE when supported by the phone's Wi-Fi driver, and cleanly returns your Mac to home Wi-Fi when you turn it off.
+- **Instant Hotspot (works offline, screen locked):** Flip your phone's hotspot on and join it from the Mac menu bar over Bluetooth LE, even when there is no Wi-Fi around (automatically wakes Mac Wi-Fi when turned off). Injects Apple's `0xDD` hotspot vendor IE when supported by the phone's Wi-Fi driver, and cleanly returns your Mac to home Wi-Fi when you turn it off.
+- **Live Android → Mac Notification Mirroring + Continuity Hub:** Mirror phone notifications (WhatsApp, SMS, Slack, Gmail, and more) directly to your MacBook in real time—complete with an openable **Continuity Hub** window to browse, filter, search, copy, and dismiss notifications, clipboard history, and file transfers.
+- **MacBook Notch Pill:** Non-intrusive hardware-aware HUD blooming smoothly out of the MacBook notch for incoming 2FA codes (`⌘V`), mirrored messages (`Open`), clipboard syncs, and active file beams (automatically suppressed when the menu popover or Hub window is already open).
 - **Universal Clipboard:** Copy text or links on your Mac and paste them on your phone, and vice versa. Uses SHA-256 content deduplication with a 5-second TTL so it never gets stuck in an echo loop.
-- **2FA SMS OTP forwarding:** Incoming verification codes on your phone are extracted locally and copied straight to your Mac clipboard with a native macOS banner, ready for `Cmd+V`.
+- **2FA SMS OTP forwarding:** Incoming verification codes on your phone are extracted locally and copied straight to your Mac clipboard with a native notch banner, ready for `Cmd+V`.
 - **Fast local file handoff:** Share any photo or file from Android's system Share sheet (`Share -> Continuity`) or inside the app. Payloads over 4 KB spin up a one-time AES-256-GCM HTTP server on local Wi-Fi or your hotspot subnet, verify SHA-256 on arrival, drop the file into `~/Downloads`, and shut the server down immediately.
+- **3-Step Guided Onboarding & Smart Radio Validation:** Guided Android first-run setup with live Bluetooth/Wi-Fi readiness validation so both Mac and phone always show exact actionable prompts when Bluetooth or Wi-Fi is switched off.
 
 ---
 

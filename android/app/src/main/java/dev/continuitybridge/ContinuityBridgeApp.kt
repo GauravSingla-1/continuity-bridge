@@ -17,6 +17,8 @@ import dev.continuitybridge.core.BridgeUiState
 import dev.continuitybridge.core.CryptoBox
 import dev.continuitybridge.core.HotspotStatus
 import dev.continuitybridge.core.LinkTransport
+import dev.continuitybridge.core.PhoneNotification
+import dev.continuitybridge.core.PhoneNotificationCodec
 import dev.continuitybridge.core.ProtocolConstants
 import dev.continuitybridge.core.ShizukuHealth
 import dev.continuitybridge.core.TlvCodec
@@ -26,6 +28,8 @@ import dev.continuitybridge.core.TlvCodec.getString
 import dev.continuitybridge.core.TlvCodec.getUInt64
 import dev.continuitybridge.daemon.LocalShellBridgeClient
 import dev.continuitybridge.hotspot.HotspotController
+import dev.continuitybridge.service.RadioSnapshot
+import dev.continuitybridge.service.RadioStateMonitor
 import dev.continuitybridge.shizuku.ShizukuBridgeClient
 import dev.continuitybridge.sync.ClipboardBridge
 import dev.continuitybridge.sync.LanTransferServer
@@ -35,6 +39,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,6 +60,9 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var toastJob: Job? = null
+    private data class OutboundSyncFrame(val msgType: Byte, val payload: ByteArray, val countAsNotification: Boolean = false)
+    private val outboundSyncQueue = Channel<OutboundSyncFrame>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    @Volatile private var lastFullSnapshotSentAtMs: Long = 0L
 
     @Volatile private var bleConnected = false
     @Volatile private var wifiConnected = false
@@ -79,6 +88,8 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
         private set
     lateinit var lanServer: LanTransferServer
         private set
+    lateinit var radioStateMonitor: RadioStateMonitor
+        private set
 
     private val _uiState = MutableStateFlow(BridgeUiState())
     val uiState: StateFlow<BridgeUiState> = _uiState.asStateFlow()
@@ -92,13 +103,27 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
         }.getOrNull()?.takeIf { it.isNotBlank() }
         val deviceName = btName ?: "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
         val pairingUri = CryptoBox.buildPairingUri(localDeviceId, deviceName, pairingSecret)
+        val prefs = getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+        val savedNotifSync = prefs.getBoolean(KEY_NOTIFICATION_SYNC_ENABLED, true)
+
+        radioStateMonitor = RadioStateMonitor(this) { snap ->
+            onRadioSnapshotUpdated(snap)
+        }
+        val initialRadio = radioStateMonitor.snapshot.value
 
         _uiState.update {
             it.copy(
                 localDeviceId = localDeviceId,
                 localDeviceName = deviceName,
                 localWifiIp = findLocalWifiIp(),
-                pairingUri = pairingUri
+                pairingUri = pairingUri,
+                bluetoothOn = initialRadio.bluetoothOn,
+                wifiOn = initialRadio.wifiOn,
+                bluetoothPermissionGranted = initialRadio.bluetoothPermissionGranted,
+                locationPermissionGranted = initialRadio.locationPermissionGranted,
+                postNotificationsPermissionGranted = initialRadio.postNotificationsPermissionGranted,
+                notificationListenerEnabled = initialRadio.notificationAccessGranted,
+                notificationSyncEnabled = savedNotifSync
             )
         }
 
@@ -114,6 +139,7 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
         shizukuClient = ShizukuBridgeClient(
             context = this,
             onBinderDiedCallback = {
+                clipboardBridge.onShizukuBinderDied()
                 updatePrivilegedReadiness()
                 pushStatusSnapshotIfConnected()
             }
@@ -148,6 +174,10 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
             shizukuClient = shizukuClient,
             shellBridge = shellBridge,
             isEnabled = { _uiState.value.clipboardSyncEnabled },
+            maxUtf8BytesProvider = {
+                if (wifiConnected) ClipboardBridge.MAX_CLIPBOARD_UTF8_BYTES
+                else ClipboardBridge.BLE_SAFE_CLIPBOARD_UTF8_BYTES
+            },
             onOutgoingClip = { msgType, payload, preview ->
                 val sent = sendSyncToMac(msgType, payload)
                 addActivity(
@@ -180,18 +210,36 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
                 showToast("Sent $fileName to Mac")
             },
             onTimeout = { fileName ->
+                toastJob?.cancel()
                 _uiState.update {
                     it.copy(
                         activeTransferProgress = null,
                         activeTransferLabel = null,
-                        lastError = "Mac didn't receive $fileName — check Wi-Fi or Hotspot"
+                        lastError = "Mac didn't receive $fileName — check Wi-Fi or Hotspot",
+                        toastMessage = "Transfer timed out",
+                        toastIsError = true
                     )
                 }
-                showToast("Transfer timed out", isError = true)
+                scheduleToastAutoDismiss("Transfer timed out", 3_000L)
+            },
+            onError = { fileName, reason ->
+                toastJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        activeTransferProgress = null,
+                        activeTransferLabel = null,
+                        lastError = "$fileName: $reason",
+                        toastMessage = reason,
+                        toastIsError = true
+                    )
+                }
+                scheduleToastAutoDismiss(reason, 3_000L)
             }
         )
 
         observeInternalFlows()
+        startOutboundSyncPump()
+        radioStateMonitor.start()
         shellBridge.start()
         shizukuClient.start()
         clipboardBridge.attachNative()
@@ -199,13 +247,17 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
     }
 
     fun startBridgeLink() {
+        radioStateMonitor.start()
+        val radio = radioStateMonitor.refresh()
         shellBridge.start()
         wifiLinkServer.start()
         _uiState.update { it.copy(localWifiIp = findLocalWifiIp()) }
 
-        runCatching {
-            if (gattServer.start()) {
-                bleAdvertiser.start()
+        if (radio.bluetoothOn && radio.bluetoothPermissionGranted) {
+            runCatching {
+                if (gattServer.start()) {
+                    bleAdvertiser.start()
+                }
             }
         }
         clipboardBridge.attachNative()
@@ -221,8 +273,10 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
     }
 
     fun refreshSystemPermissions() {
+        val radio = radioStateMonitor.refresh()
         val enabledListeners = Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
         val otpComponent = ComponentName(this, OtpNotificationListener::class.java).flattenToString()
+        val listenerEnabled = radio.notificationAccessGranted || enabledListeners.contains(otpComponent)
         val pm = getSystemService(PowerManager::class.java)
         val szHealth = shizukuClient.refreshHealth()
         val ready = shellBridge.connected.value || szHealth == ShizukuHealth.READY
@@ -231,7 +285,12 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
                 backgroundBridgeReady = ready,
                 shizukuHealth = szHealth,
                 localWifiIp = findLocalWifiIp(),
-                notificationListenerEnabled = enabledListeners.contains(otpComponent),
+                bluetoothOn = radio.bluetoothOn,
+                wifiOn = radio.wifiOn,
+                bluetoothPermissionGranted = radio.bluetoothPermissionGranted,
+                locationPermissionGranted = radio.locationPermissionGranted,
+                postNotificationsPermissionGranted = radio.postNotificationsPermissionGranted,
+                notificationListenerEnabled = listenerEnabled,
                 batteryOptimizationIgnored = pm?.isIgnoringBatteryOptimizations(packageName) == true
             )
         }
@@ -244,6 +303,68 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
                 }
             }
         }
+        pushStatusSnapshotIfConnected()
+    }
+
+    private fun onRadioSnapshotUpdated(radio: RadioSnapshot) {
+        val prev = _uiState.value
+        _uiState.update {
+            it.copy(
+                bluetoothOn = radio.bluetoothOn,
+                wifiOn = radio.wifiOn,
+                bluetoothPermissionGranted = radio.bluetoothPermissionGranted,
+                locationPermissionGranted = radio.locationPermissionGranted,
+                postNotificationsPermissionGranted = radio.postNotificationsPermissionGranted,
+                notificationListenerEnabled = radio.notificationAccessGranted,
+                localWifiIp = findLocalWifiIp()
+            )
+        }
+
+        if (!radio.bluetoothOn || !radio.bluetoothPermissionGranted) {
+            val hadBle = bleConnected
+            bleConnected = false
+            runCatching {
+                bleAdvertiser.stop()
+                gattServer.stop()
+            }
+            if (hadBle) {
+                recomputeTransportState(peerName = null, peerAddress = null, mtu = null)
+            }
+        } else if ((!prev.bluetoothOn || !prev.bluetoothPermissionGranted) && radio.bluetoothOn && radio.bluetoothPermissionGranted) {
+            runCatching {
+                if (gattServer.start()) {
+                    bleAdvertiser.start()
+                }
+            }
+        }
+
+        if (!radio.wifiOn && _uiState.value.hotspotStatus != HotspotStatus.ACTIVE) {
+            wifiLinkServer.disconnectClient()
+            if (wifiConnected) {
+                wifiConnected = false
+                recomputeTransportState(peerName = null, peerAddress = null, mtu = null)
+            }
+        } else if (radio.wifiOn && !prev.wifiOn) {
+            if (!wifiLinkServer.start()) {
+                Log.w(TAG, "Unable to restart WifiLinkServer on Wi-Fi enable")
+            } else {
+                wifiLinkServer.refreshDiscovery()
+            }
+            _uiState.update { it.copy(localWifiIp = findLocalWifiIp()) }
+        } else if (radio.wifiOn) {
+            val freshIp = findLocalWifiIp()
+            if (freshIp != null && freshIp != prev.localWifiIp) {
+                _uiState.update { it.copy(localWifiIp = freshIp) }
+                wifiLinkServer.refreshDiscovery()
+            }
+        }
+
+        if (prev.notificationListenerEnabled != radio.notificationAccessGranted ||
+            prev.wifiOn != radio.wifiOn ||
+            prev.bluetoothOn != radio.bluetoothOn
+        ) {
+            pushStatusSnapshotIfConnected()
+        }
     }
 
     fun onSystemHotspotStateChanged(wifiApState: Int) {
@@ -255,6 +376,12 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
                     .putByte(ProtocolConstants.TlvTag.HOTSPOT_STATE, ProtocolConstants.HotspotStateCode.OFF)
                     .build()
                 sendControlToMac(ProtocolConstants.MsgType.EVT_HOTSPOT_STOPPED, payload)
+                pushStatusSnapshotIfConnected()
+            }
+        } else if (mapped == HotspotStatus.ACTIVE) {
+            appScope.launch {
+                hotspotController.refreshState()
+                pushStatusSnapshotIfConnected()
             }
         }
     }
@@ -264,11 +391,20 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
             showToast("Open Continuity on your Mac first", isError = true)
             return
         }
-        val text = clipboardBridge.syncCurrentClipboardNow(forceResend = forceResend)
-        if (text == null) {
-            showToast("Clipboard is empty", isError = true)
-        } else {
-            showToast("Clipboard sent to Mac")
+        val (outcome, _) = clipboardBridge.syncCurrentClipboardWithOutcome(forceResend = forceResend)
+        when (outcome) {
+            ClipboardBridge.PushOutcome.SENT -> showToast("Clipboard sent to Mac")
+            ClipboardBridge.PushOutcome.PAUSED -> showToast("Universal Clipboard is paused", isError = true)
+            ClipboardBridge.PushOutcome.EMPTY -> showToast("Clipboard is empty", isError = true)
+            ClipboardBridge.PushOutcome.TOO_LARGE -> {
+                val msg = if (!wifiConnected) {
+                    "Too large for Bluetooth — turn on Wi-Fi"
+                } else {
+                    "Clipboard text too large to sync"
+                }
+                showToast(msg, isError = true)
+            }
+            ClipboardBridge.PushOutcome.UNCHANGED -> showToast("Clipboard already synced")
         }
     }
 
@@ -288,6 +424,102 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
         showToast(if (enabled) "2FA Auto-Fill on" else "2FA Auto-Fill paused")
     }
 
+    fun setNotificationSyncEnabled(enabled: Boolean) {
+        getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_NOTIFICATION_SYNC_ENABLED, enabled)
+            .apply()
+        _uiState.update { it.copy(notificationSyncEnabled = enabled) }
+        showToast(if (enabled) "Phone Notifications mirroring on" else "Phone Notifications paused")
+        pushStatusSnapshotIfConnected()
+        if (enabled) {
+            pushNotificationSnapshotIfConnected()
+        }
+    }
+
+    fun onNotificationListenerBound(bound: Boolean) {
+        _uiState.update { it.copy(notificationListenerEnabled = bound || it.notificationListenerEnabled) }
+        pushStatusSnapshotIfConnected()
+        if (bound) {
+            pushNotificationSnapshotIfConnected()
+        }
+    }
+
+    fun dispatchNotificationPosted(notification: PhoneNotification) {
+        if (!_uiState.value.notificationSyncEnabled) return
+        val maxBytes = if (wifiConnected) {
+            PhoneNotificationCodec.WIFI_SNAPSHOT_MAX_BYTES
+        } else {
+            PhoneNotificationCodec.BLE_SAFE_PAYLOAD_MAX_BYTES
+        }
+        val payload = PhoneNotificationCodec.encodePosted(notification, maxBytes = maxBytes) ?: return
+        outboundSyncQueue.trySend(
+            OutboundSyncFrame(
+                msgType = ProtocolConstants.MsgType.CMD_NOTIFICATION_POSTED,
+                payload = payload,
+                countAsNotification = true
+            )
+        )
+    }
+
+    fun dispatchNotificationRemoved(id: String) {
+        if (!_uiState.value.notificationSyncEnabled) return
+        val payload = PhoneNotificationCodec.encodeKey(id)
+        if (payload.isEmpty()) return
+        outboundSyncQueue.trySend(
+            OutboundSyncFrame(
+                msgType = ProtocolConstants.MsgType.CMD_NOTIFICATION_REMOVED,
+                payload = payload,
+                countAsNotification = false
+            )
+        )
+    }
+
+    fun pushNotificationSnapshotIfConnected(preferWifiOnly: Boolean = false) {
+        val state = _uiState.value
+        if (!state.notificationSyncEnabled || !state.notificationListenerEnabled) return
+        if (!wifiConnected && !bleConnected) return
+        // Avoid overwriting a freshly delivered full Wi-Fi snapshot with a truncated BLE-only snapshot.
+        val now = System.currentTimeMillis()
+        if (!wifiConnected && (now - lastFullSnapshotSentAtMs) < 5_000L) return
+        if (preferWifiOnly && !wifiConnected) return
+
+        appScope.launch {
+            val active = OtpNotificationListener.collectActiveSnapshot(maxItems = 50)
+            val useWifiBudget = wifiConnected
+            val maxBytes = if (useWifiBudget) {
+                PhoneNotificationCodec.WIFI_SNAPSHOT_MAX_BYTES
+            } else {
+                PhoneNotificationCodec.BLE_SAFE_SNAPSHOT_MAX_BYTES
+            }
+            val payload = PhoneNotificationCodec.encodeSnapshot(active, maxBytes = maxBytes, maxItems = 50)
+            val sent = if (useWifiBudget) {
+                wifiLinkServer.sendSyncFrame(ProtocolConstants.MsgType.CMD_NOTIFICATION_SNAPSHOT, payload)
+                    || (payload.size <= ProtocolConstants.MAX_BLE_PAYLOAD_BYTES &&
+                        sendSyncToMac(ProtocolConstants.MsgType.CMD_NOTIFICATION_SNAPSHOT, payload))
+            } else {
+                sendSyncToMac(ProtocolConstants.MsgType.CMD_NOTIFICATION_SNAPSHOT, payload)
+            }
+            if (sent) {
+                if (useWifiBudget) {
+                    lastFullSnapshotSentAtMs = System.currentTimeMillis()
+                }
+                _uiState.update { it.copy(mirroredNotificationCount = active.size) }
+            }
+        }
+    }
+
+    private fun startOutboundSyncPump() {
+        appScope.launch {
+            for (frame in outboundSyncQueue) {
+                val sent = sendSyncToMac(frame.msgType, frame.payload)
+                if (sent && frame.countAsNotification) {
+                    _uiState.update { it.copy(mirroredNotificationCount = it.mirroredNotificationCount + 1) }
+                }
+            }
+        }
+    }
+
     fun setSoundEffectsEnabled(enabled: Boolean) {
         _uiState.update { it.copy(soundEffectsEnabled = enabled) }
     }
@@ -295,8 +527,12 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
     fun showToast(message: String, isError: Boolean = false) {
         toastJob?.cancel()
         _uiState.update { it.copy(toastMessage = message, toastIsError = isError) }
+        scheduleToastAutoDismiss(message, if (isError) 3_000L else 2_200L)
+    }
+
+    private fun scheduleToastAutoDismiss(message: String, durationMs: Long) {
         toastJob = appScope.launch {
-            delay(if (isError) 3_000L else 2_200L)
+            delay(durationMs)
             _uiState.update { state ->
                 if (state.toastMessage == message) state.copy(toastMessage = null, toastIsError = false) else state
             }
@@ -400,6 +636,7 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
         if (connected) {
             addActivity(ActivityKind.SYSTEM, "Connected over Wi-Fi", peerAddress ?: "Local network")
             pushStatusSnapshotIfConnected()
+            pushNotificationSnapshotIfConnected()
         }
     }
 
@@ -434,6 +671,7 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
         if (bleConnected) {
             addActivity(ActivityKind.SYSTEM, "Connected via Bluetooth", deviceName ?: "Mac")
             pushStatusSnapshotIfConnected()
+            pushNotificationSnapshotIfConnected()
         }
     }
 
@@ -452,6 +690,11 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
                         peerIsCharging = macCharging ?: state.peerIsCharging
                     )
                 }
+            }
+            val peerWifiOn = tlvs.getBoolean(ProtocolConstants.TlvTag.PEER_WIFI_ON)
+            if (peerWifiOn == false && wifiConnected && _uiState.value.hotspotStatus != HotspotStatus.ACTIVE) {
+                Log.i(TAG, "Peer reported Wi-Fi off over BLE — tearing down stale Wi-Fi socket immediately")
+                wifiLinkServer.disconnectClient()
             }
             when (message.msgType) {
                 ProtocolConstants.MsgType.CMD_PEER_STATUS -> {
@@ -474,6 +717,10 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
                 }
                 ProtocolConstants.MsgType.CMD_REQUEST_STATUS -> {
                     sendControlToMac(ProtocolConstants.MsgType.EVT_STATUS, getStatusSnapshotPayload())
+                    pushNotificationSnapshotIfConnected()
+                }
+                ProtocolConstants.MsgType.CMD_NOTIFICATION_DISMISS -> {
+                    handleRemoteNotificationDismiss(message.payload)
                 }
                 ProtocolConstants.MsgType.CMD_PING -> {
                     val ts = tlvs.getUInt64(ProtocolConstants.TlvTag.TIMESTAMP_MS) ?: System.currentTimeMillis()
@@ -484,7 +731,8 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
                     sendControlToMac(ProtocolConstants.MsgType.EVT_PONG, pong)
                 }
                 ProtocolConstants.MsgType.LAN_HANDOFF_DONE -> {
-                    lanServer.handleHandoffDone(tlvs.getString(ProtocolConstants.TlvTag.ONE_TIME_TOKEN))
+                    val ok = tlvs.getBoolean(ProtocolConstants.TlvTag.STATUS_OK) ?: true
+                    lanServer.handleHandoffDone(tlvs.getString(ProtocolConstants.TlvTag.ONE_TIME_TOKEN), statusOk = ok)
                 }
             }
         }
@@ -496,9 +744,19 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
             ProtocolConstants.MsgType.HANDOFF_URL -> clipboardBridge.applyRemoteClip(message.payload, isUrl = true)
             ProtocolConstants.MsgType.LAN_HANDOFF_DONE -> {
                 val tlvs = runCatching { TlvCodec.decode(message.payload) }.getOrNull()
-                lanServer.handleHandoffDone(tlvs?.getString(ProtocolConstants.TlvTag.ONE_TIME_TOKEN))
+                val ok = tlvs?.getBoolean(ProtocolConstants.TlvTag.STATUS_OK) ?: true
+                lanServer.handleHandoffDone(tlvs?.getString(ProtocolConstants.TlvTag.ONE_TIME_TOKEN), statusOk = ok)
+            }
+            ProtocolConstants.MsgType.CMD_NOTIFICATION_DISMISS -> {
+                handleRemoteNotificationDismiss(message.payload)
             }
         }
+    }
+
+    private fun handleRemoteNotificationDismiss(payload: ByteArray) {
+        val key = PhoneNotificationCodec.decodeKey(payload) ?: return
+        val cancelled = OtpNotificationListener.cancelByKey(key)
+        Log.i(TAG, "Remote notification dismiss key=$key cancelled=$cancelled")
     }
 
     override fun getStatusSnapshotPayload(): ByteArray {
@@ -523,6 +781,10 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
             .putByte(ProtocolConstants.TlvTag.SHIZUKU_OK, bridgeCode)
             .putBoolean(ProtocolConstants.TlvTag.APPLE_IE_OK, s.appleVendorIeActive)
             .putString(ProtocolConstants.TlvTag.DEVICE_NAME, s.localDeviceName)
+            .putBoolean(ProtocolConstants.TlvTag.NOTIFICATION_ACCESS_OK, s.notificationListenerEnabled)
+            .putBoolean(ProtocolConstants.TlvTag.NOTIFICATION_SYNC_ENABLED, s.notificationSyncEnabled)
+            .putBoolean(ProtocolConstants.TlvTag.PEER_WIFI_ON, s.wifiOn)
+            .putBoolean(ProtocolConstants.TlvTag.PEER_BLUETOOTH_ON, s.bluetoothOn)
             .apply {
                 s.hotspotSsid?.takeIf { it.isNotBlank() }?.let { putString(ProtocolConstants.TlvTag.SSID, it) }
             }
@@ -559,7 +821,11 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
             val nowConnected = transport != LinkTransport.NONE
             state.copy(
                 transport = transport,
-                linkState = if (nowConnected) BleLinkState.CONNECTED else BleLinkState.ADVERTISING,
+                linkState = when {
+                    nowConnected -> BleLinkState.CONNECTED
+                    state.bluetoothOn && state.bluetoothPermissionGranted -> BleLinkState.ADVERTISING
+                    else -> BleLinkState.IDLE
+                },
                 peerName = peerName?.takeIf { it.isNotBlank() && it != "Mac" } ?: state.peerName ?: peerName,
                 peerAddress = peerAddress ?: state.peerAddress,
                 peerBatteryPct = if (nowConnected) state.peerBatteryPct else null,
@@ -628,8 +894,8 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
                 updatePrivilegedReadiness()
                 if (connected) {
                     hotspotController.refreshState()
-                    pushStatusSnapshotIfConnected()
                 }
+                pushStatusSnapshotIfConnected()
             }
         }
         appScope.launch {
@@ -667,17 +933,26 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
 
     private fun findLocalWifiIp(): String? {
         val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
+        var secondary: String? = null
         while (interfaces.hasMoreElements()) {
             val iface = interfaces.nextElement()
             if (!iface.isUp || iface.isLoopback) continue
-            if (!iface.name.lowercase().startsWith("wlan")) continue
+            val name = iface.name.lowercase()
+            val isWifiOrHotspot = name.startsWith("wlan") || name.startsWith("wlp") || name.startsWith("swlan") || name.startsWith("ap")
+            val isWired = name.startsWith("eth") || name.startsWith("rndis") || name.startsWith("usb") || name.startsWith("en")
+            if (!isWifiOrHotspot && !isWired) continue
             val addrs = iface.inetAddresses
             while (addrs.hasMoreElements()) {
                 val addr = addrs.nextElement()
-                if (addr is Inet4Address && !addr.isLoopbackAddress) return addr.hostAddress
+                if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    val ip = addr.hostAddress ?: continue
+                    if (ip.startsWith("169.254.")) continue
+                    if (isWifiOrHotspot) return ip
+                    if (secondary == null) secondary = ip
+                }
             }
         }
-        return null
+        return secondary
     }
 
     private fun loadOrCreateIdentity() {
@@ -699,5 +974,7 @@ class ContinuityBridgeApp : Application(), GattServerManager.Listener, WifiLinkS
 
     companion object {
         private const val TAG = "ContinuityBridgeApp"
+        private const val PREFS_SETTINGS = "continuity_settings"
+        private const val KEY_NOTIFICATION_SYNC_ENABLED = "notification_sync_enabled"
     }
 }

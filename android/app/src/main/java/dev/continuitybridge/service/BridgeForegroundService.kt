@@ -16,16 +16,27 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import dev.continuitybridge.ContinuityBridgeApp
 import dev.continuitybridge.R
+import dev.continuitybridge.core.BridgeUiState
+import dev.continuitybridge.core.HotspotStatus
 import dev.continuitybridge.core.LinkTransport
 import dev.continuitybridge.hotspot.HotspotController
 import dev.continuitybridge.ui.ClipboardTrampolineActivity
 import dev.continuitybridge.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * Low-priority foreground service hosting the always-on Wi-Fi + BLE Continuity link,
  * live battery updates, live Samsung Mobile Hotspot broadcast monitor, and 1-tap clipboard push.
  */
 class BridgeForegroundService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -60,10 +71,14 @@ class BridgeForegroundService : Service() {
         } else {
             0
         }
+        val app = application as? ContinuityBridgeApp
+        app?.radioStateMonitor?.start()
+        val initialText = app?.uiState?.value?.let(::formatStatusSubtitle)
+            ?: "Waiting for Mac · Keep your Mac nearby"
         try {
             startForeground(
                 NOTIFICATION_ID,
-                buildStatusNotification("Ready for Mac on Wi-Fi & Bluetooth"),
+                buildStatusNotification(initialText),
                 fgType
             )
         } catch (_: SecurityException) {
@@ -79,7 +94,17 @@ class BridgeForegroundService : Service() {
             @Suppress("UnspecifiedRegisterReceiverFlag")
             registerReceiver(wifiApStateReceiver, apFilter)
         }
-        (application as? ContinuityBridgeApp)?.startBridgeLink()
+        app?.let { bridgeApp ->
+            serviceScope.launch {
+                bridgeApp.uiState
+                    .map(::formatStatusSubtitle)
+                    .distinctUntilChanged()
+                    .collect { subtitle ->
+                        updateStatusNotification(subtitle)
+                    }
+            }
+            bridgeApp.startBridgeLink()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -94,25 +119,14 @@ class BridgeForegroundService : Service() {
                 app?.pushClipboardNow()
             }
         }
-        val state = app?.uiState?.value
-        val subtitle = when {
-            state?.isConnected == true -> {
-                val via = when (state.transport) {
-                    LinkTransport.WIFI -> "Wi-Fi"
-                    LinkTransport.BLE -> "Bluetooth"
-                    LinkTransport.WIFI_AND_BLE -> "Wi-Fi + Bluetooth"
-                    LinkTransport.NONE -> "Connected"
-                }
-                "Connected to ${state.peerName ?: "Mac"} · $via"
-            }
-            else -> "Ready · Open Continuity on your Mac"
-        }
-        getSystemService(NotificationManager::class.java)
-            ?.notify(NOTIFICATION_ID, buildStatusNotification(subtitle))
+        val subtitle = app?.uiState?.value?.let(::formatStatusSubtitle)
+            ?: "Waiting for Mac · Keep your Mac nearby"
+        updateStatusNotification(subtitle)
         return START_STICKY
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         runCatching { unregisterReceiver(batteryReceiver) }
         runCatching { unregisterReceiver(wifiApStateReceiver) }
         super.onDestroy()
@@ -120,11 +134,54 @@ class BridgeForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun updateStatusNotification(subtitle: String) {
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                ?.notify(NOTIFICATION_ID, buildStatusNotification(subtitle))
+        }
+    }
+
+    private fun formatStatusSubtitle(state: BridgeUiState): String {
+        val peer = state.peerName?.takeIf { it.isNotBlank() } ?: "Mac"
+        if (state.hotspotStatus == HotspotStatus.ACTIVE) {
+            return "$peer is using your Hotspot"
+        }
+        if (state.hotspotStatus == HotspotStatus.STARTING) {
+            return "Starting Hotspot for $peer…"
+        }
+        val readiness = state.readiness
+        if (state.isConnected) {
+            val via = when (state.transport) {
+                LinkTransport.WIFI -> "Wi-Fi"
+                LinkTransport.BLE -> "Bluetooth"
+                LinkTransport.WIFI_AND_BLE -> "Wi-Fi + BT"
+                LinkTransport.NONE -> "Linked"
+            }
+            val macBat = state.peerBatteryPct?.let { pct ->
+                if (state.peerIsCharging) "$pct% · Charging" else "$pct%"
+            }
+            val warningSuffix = readiness.warning?.let { " · ${it.title}" }.orEmpty()
+            return if (macBat != null) {
+                "$peer · $macBat · $via$warningSuffix"
+            } else {
+                "Connected to $peer · $via$warningSuffix"
+            }
+        }
+        if (readiness.isBlocked) {
+            return "${readiness.title} · ${readiness.subtitle}"
+        }
+        return "Waiting for Mac · ${readiness.subtitle}"
+    }
+
     private fun buildStatusNotification(content: String): Notification {
         val launchIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            Intent(this, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            ),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val pushClipIntent = PendingIntent.getActivity(

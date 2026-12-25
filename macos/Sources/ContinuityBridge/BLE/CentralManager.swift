@@ -109,11 +109,15 @@ public final class CentralManager: NSObject, @unchecked Sendable {
         reconnectWorkItem?.cancel()
         reconnectAttempt = min(reconnectAttempt + 1, 6)
         let delay = min(30.0, pow(2.0, Double(reconnectAttempt)))
+        let attempt = reconnectAttempt
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            if let peripheral = self.targetPeripheral {
+            guard self.central.state == .poweredOn else { return }
+            // Attempt direct connect on first retry; also scan on retries >= 2 so rotated BLE RPAs recover automatically.
+            if attempt == 1, let peripheral = self.targetPeripheral {
                 self.connect(to: peripheral)
             } else {
+                self.targetPeripheral = nil
                 self.startScanning()
             }
         }

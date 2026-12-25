@@ -234,8 +234,13 @@ class GattServerManager(
 
     @SuppressLint("MissingPermission")
     fun start(): Boolean {
-        if (gattServer != null) return true
         val btManager = context.getSystemService(BluetoothManager::class.java) ?: return false
+        val adapter = btManager.adapter ?: return false
+        if (!adapter.isEnabled) {
+            stop()
+            return false
+        }
+        if (gattServer != null) return true
         val server = btManager.openGattServer(context, serverCallback) ?: return false
 
         val service = BluetoothGattService(
@@ -289,6 +294,9 @@ class GattServerManager(
 
     @SuppressLint("MissingPermission")
     fun stop() {
+        notifyAckChannel?.trySend(BluetoothGatt.GATT_FAILURE)
+        notifyAckChannel?.close()
+        notifyAckChannel = null
         runCatching {
             gattServer?.clearServices()
             gattServer?.close()
@@ -323,7 +331,17 @@ class GattServerManager(
             return false
         }
 
-        val frames = chunker.chunk(msgType, payload, negotiatedMtu = currentMtu(device))
+        val mtu = currentMtu(device)
+        if (payload.size > chunker.maxPayloadSize(mtu)) {
+            Log.w(TAG, "Payload (${payload.size}B) exceeds BLE limit for MTU=$mtu; caller should use Wi-Fi")
+            return false
+        }
+        val frames = runCatching {
+            chunker.chunk(msgType, payload, negotiatedMtu = mtu)
+        }.getOrElse { err ->
+            Log.w(TAG, "BLE chunking skipped: ${err.message}")
+            return false
+        }
         for (frame in frames) {
             val ack = Channel<Int>(1)
             notifyAckChannel = ack
@@ -340,7 +358,7 @@ class GattServerManager(
                 notifyAckChannel = null
                 return false
             }
-            val status = withTimeoutOrNull(3_000L) { ack.receive() }
+            val status = withTimeoutOrNull(3_000L) { ack.receiveCatching().getOrNull() }
             notifyAckChannel = null
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 Log.w(TAG, "Notification chunk failed/timed out with status=$status")

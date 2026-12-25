@@ -2,74 +2,63 @@ import AppKit
 import ContinuityBridgeCore
 import SwiftUI
 
-/// Renders the unified ContinuityBridge interlocking-rings brand mark as a crisp
+/// Renders the canonical Continuity interlocking-rings brand mark as a crisp
 /// macOS template menu bar image (`isTemplate = true` adapts automatically to light/dark menu bars).
+/// Uses exact open-arc weave math in y-down coordinates (`flipped: true`), zero opaque cutout patches.
 enum MenuBarBrandIcon {
     static func image(connected: Bool, beaming: Bool) -> NSImage {
         let size = NSSize(width: 22, height: 18)
-        let img = NSImage(size: size, flipped: false) { rect in
+        let img = NSImage(size: size, flipped: true) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             ctx.setAllowsAntialiasing(true)
             ctx.setShouldAntialias(true)
 
+            let cx = rect.midX
             let cy = rect.midY
-            let offset: CGFloat = 3.6
-            let radius: CGFloat = 5.1
-            let strokeW: CGFloat = 1.85
-            let leftCenter = CGPoint(x: rect.midX - offset, y: cy)
-            let rightCenter = CGPoint(x: rect.midX + offset, y: cy)
+            let r: CGFloat = 5.3
+            let offset: CGFloat = 3.07 // 0.58 * R
+            let strokeW: CGFloat = 1.64 // 0.31 * R
+            let gapRad: CGFloat = 25.0 * .pi / 180.0
+            let leftCenter = CGPoint(x: cx - offset, y: cy)
+            let rightCenter = CGPoint(x: cx + offset, y: cy)
 
-            let alpha: CGFloat = connected ? 1.0 : 0.62
-            let strokeColor = NSColor.black.withAlphaComponent(alpha).cgColor
+            let alpha: CGFloat = connected ? 1.0 : 0.55
+            let ink = NSColor.black.withAlphaComponent(alpha).cgColor
 
-            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-
-            // Left ring
             ctx.setLineWidth(strokeW)
-            ctx.setStrokeColor(strokeColor)
-            ctx.addArc(center: leftCenter, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-            ctx.strokePath()
-
-            // Top weave cutout
-            ctx.saveGState()
-            ctx.clip(to: CGRect(x: 0, y: cy, width: rect.width, height: rect.height / 2))
-            ctx.setBlendMode(.clear)
-            ctx.setLineWidth(strokeW * 1.65)
             ctx.setLineCap(.butt)
-            ctx.addArc(center: rightCenter, radius: radius, startAngle: .pi * 0.52, endAngle: .pi * 1.0, clockwise: false)
-            ctx.strokePath()
-            ctx.restoreGState()
+            ctx.setStrokeColor(ink)
 
-            // Right ring
-            ctx.setLineWidth(strokeW)
-            ctx.setStrokeColor(strokeColor)
-            ctx.addArc(center: rightCenter, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-            ctx.strokePath()
-
-            // Bottom weave cutout + left ring over right ring
-            ctx.saveGState()
-            ctx.clip(to: CGRect(x: 0, y: 0, width: rect.width, height: rect.height / 2))
-            ctx.setBlendMode(.clear)
-            ctx.setLineWidth(strokeW * 1.65)
-            ctx.setLineCap(.butt)
-            ctx.addArc(center: leftCenter, radius: radius, startAngle: -.pi * 0.50, endAngle: 0, clockwise: false)
+            // Left ring (Mac) — gap centered at top intersection (-54.5° in y-down)
+            // In flipped CoreGraphics y-down coordinates, clockwise: false sweeps increasing angles.
+            let topIntersect: CGFloat = -54.5 * .pi / 180.0
+            ctx.addArc(
+                center: leftCenter,
+                radius: r,
+                startAngle: topIntersect + gapRad,
+                endAngle: topIntersect + 2.0 * .pi - gapRad,
+                clockwise: false
+            )
             ctx.strokePath()
 
-            ctx.setBlendMode(.normal)
-            ctx.setLineWidth(strokeW)
-            ctx.setStrokeColor(strokeColor)
-            ctx.addArc(center: leftCenter, radius: radius, startAngle: -.pi * 0.55, endAngle: 0.05, clockwise: false)
+            // Right ring (Phone) — gap centered at bottom intersection (+125.5° in y-down)
+            let bottomIntersect: CGFloat = 125.5 * .pi / 180.0
+            ctx.addArc(
+                center: rightCenter,
+                radius: r,
+                startAngle: bottomIntersect + gapRad,
+                endAngle: bottomIntersect + 2.0 * .pi - gapRad,
+                clockwise: false
+            )
             ctx.strokePath()
-            ctx.restoreGState()
 
             // Center signal node when connected or beaming hotspot
             if connected || beaming {
-                let dotR: CGFloat = beaming ? 1.85 : 1.25
-                ctx.setFillColor(NSColor.black.cgColor)
-                ctx.fillEllipse(in: CGRect(x: rect.midX - dotR, y: cy - dotR, width: dotR * 2, height: dotR * 2))
+                let dotR: CGFloat = beaming ? 1.55 : 1.05
+                ctx.setFillColor(ink)
+                ctx.fillEllipse(in: CGRect(x: cx - dotR, y: cy - dotR, width: dotR * 2, height: dotR * 2))
             }
 
-            ctx.endTransparencyLayer()
             return true
         }
         img.isTemplate = true
@@ -89,7 +78,7 @@ struct ContinuityBridgeApp: App {
                 connected: coordinator.isConnected,
                 beaming: coordinator.isHotspotActive
             ))
-            .accessibilityLabel("ContinuityBridge")
+            .accessibilityLabel("Continuity")
         }
         .menuBarExtraStyle(.window)
     }

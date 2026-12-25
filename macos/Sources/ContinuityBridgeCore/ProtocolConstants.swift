@@ -55,6 +55,11 @@ public enum ProtocolConstants {
 
         case lanHandoffReq = 0x30
         case lanHandoffDone = 0x31
+
+        case cmdNotificationPosted = 0x40
+        case cmdNotificationRemoved = 0x41
+        case cmdNotificationDismiss = 0x42
+        case cmdNotificationSnapshot = 0x43
     }
 
     public enum TlvTag: UInt8, Sendable {
@@ -87,6 +92,12 @@ public enum ProtocolConstants {
         case statusOk = 0x27
         case isCharging = 0x28
         case lanKey = 0x29
+        case notificationAccessOk = 0x2A
+        case notificationSyncEnabled = 0x2B
+        case notificationJson = 0x2C
+        case notificationId = 0x2D
+        case peerWifiOn = 0x2E
+        case peerBluetoothOn = 0x2F
     }
 
     public enum HotspotStateCode: UInt8, Sendable {

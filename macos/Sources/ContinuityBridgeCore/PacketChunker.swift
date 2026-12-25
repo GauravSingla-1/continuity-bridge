@@ -27,25 +27,39 @@ public final class PacketChunker: @unchecked Sendable {
         let totalChunks: Int
         let createdAtMs: Int64
         var chunks: [Int: Data] = [:]
+        var accumulatedBytes: Int = 0
     }
+
+    public static let maxInFlightMessages = 64
 
     private let lock = NSLock()
     private let reassemblyTimeoutMs: Int64
+    private let maxInFlight: Int
+    private let maxAssembledBytes: Int
     private let clockMs: () -> Int64
     private var nextMsgId: UInt16 = 0
     private var inFlight: [UInt16: InFlightBuffer] = [:]
 
     public init(
         reassemblyTimeoutMs: Int64 = ProtocolConstants.reassemblyTimeoutMs,
+        maxInFlight: Int = PacketChunker.maxInFlightMessages,
+        maxAssembledBytes: Int = ProtocolConstants.maxBLEPayloadBytes,
         clockMs: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
     ) {
         self.reassemblyTimeoutMs = reassemblyTimeoutMs
+        self.maxInFlight = max(1, maxInFlight)
+        self.maxAssembledBytes = max(1, maxAssembledBytes)
         self.clockMs = clockMs
     }
 
     public func maxChunkPayloadSize(negotiatedMTU: Int) -> Int {
         let effective = max(negotiatedMTU - ProtocolConstants.attOverheadBytes, ProtocolConstants.frameHeaderSize + 1)
         return max(effective - ProtocolConstants.frameHeaderSize, 1)
+    }
+
+    /// Maximum single-message payload representable at the given negotiated ATT MTU.
+    public func maxPayloadSize(negotiatedMTU: Int) -> Int {
+        min(ProtocolConstants.maxBLEPayloadBytes, maxChunkPayloadSize(negotiatedMTU: negotiatedMTU) * ProtocolConstants.maxChunkCount)
     }
 
     public func shouldEscalateToLan(payloadSizeBytes: Int) -> Bool {
@@ -116,16 +130,31 @@ public final class PacketChunker: @unchecked Sendable {
             let chunkPayload = Data(frame[payloadStart..<frame.endIndex])
 
             if totalChunks == 1 {
+                guard chunkPayload.count <= maxAssembledBytes else { return nil }
                 return ReassembledMessage(version: version, msgType: msgType, msgId: msgId, payload: chunkPayload)
             }
 
             var buffer: InFlightBuffer
-            if let existing = inFlight[msgId], existing.totalChunks == totalChunks, existing.msgType == msgType {
+            if let existing = inFlight[msgId] {
+                // Per protocol/ble_spec.md: reject conflicting totalChunks or msgType without clobbering active buffer.
+                guard existing.totalChunks == totalChunks && existing.msgType == msgType else {
+                    return nil
+                }
                 buffer = existing
             } else {
+                if inFlight.count >= maxInFlight {
+                    evictOldestLocked()
+                }
                 buffer = InFlightBuffer(version: version, msgType: msgType, totalChunks: totalChunks, createdAtMs: now)
             }
+
+            let previousChunkLen = buffer.chunks[chunkIdx]?.count ?? 0
+            let nextTotalBytes = buffer.accumulatedBytes - previousChunkLen + chunkPayload.count
+            guard nextTotalBytes <= maxAssembledBytes else {
+                return nil
+            }
             buffer.chunks[chunkIdx] = chunkPayload
+            buffer.accumulatedBytes = nextTotalBytes
             inFlight[msgId] = buffer
 
             guard buffer.chunks.count == buffer.totalChunks else {
@@ -155,5 +184,10 @@ public final class PacketChunker: @unchecked Sendable {
 
     private func evictExpiredLocked(now: Int64) {
         inFlight = inFlight.filter { now - $0.value.createdAtMs < reassemblyTimeoutMs }
+    }
+
+    private func evictOldestLocked() {
+        guard let oldestKey = inFlight.min(by: { $0.value.createdAtMs < $1.value.createdAtMs })?.key else { return }
+        inFlight.removeValue(forKey: oldestKey)
     }
 }

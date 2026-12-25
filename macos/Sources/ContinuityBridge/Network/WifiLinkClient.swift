@@ -22,10 +22,11 @@ public final class WifiLinkClient: @unchecked Sendable {
     private var isConnected = false
     private var isConnecting = false
     private var isEnabled = true
-    private var currentPeerName = "Galaxy"
+    private var currentPeerName = "Android Phone"
     private var currentHost = ""
     private var probeTimer: DispatchSourceTimer?
     private var keepaliveTimer: DispatchSourceTimer?
+    private var connectTimeoutWorkItem: DispatchWorkItem?
     private var lastInboundAt = Date()
     private var receiveBuffer = Data()
 
@@ -76,10 +77,25 @@ public final class WifiLinkClient: @unchecked Sendable {
         }
     }
 
+    /// Immediately tears down an active or in-flight Wi-Fi TCP connection (e.g. when BLE reports peer Wi-Fi off
+    /// or local Mac Wi-Fi powers off) without waiting for TCP keepalive timeout (`[S4-01]`).
+    public func disconnectCurrentLink() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if self.isConnected || self.isConnecting {
+                self.tearDownConnection(notify: true)
+            }
+        }
+    }
+
     public func rescanNow() {
         queue.async { [weak self] in
             guard let self, self.isEnabled else { return }
-            if !self.isConnected && !self.isConnecting {
+            if self.isConnecting {
+                self.tearDownConnection(notify: false)
+            }
+            if !self.isConnected {
+                self.startBonjourBrowser()
                 self.sendUdpDiscoveryProbe()
             }
         }
@@ -130,7 +146,7 @@ public final class WifiLinkClient: @unchecked Sendable {
             guard let self else { return }
             guard !self.isConnected && !self.isConnecting else { return }
             for result in results {
-                var peerName = "Galaxy"
+                var peerName = "Android Phone"
                 if case .bonjour(let txt) = result.metadata,
                    let nameVal = txt.dictionary["name"], !nameVal.isEmpty {
                     peerName = nameVal
@@ -160,10 +176,11 @@ public final class WifiLinkClient: @unchecked Sendable {
     private func startKeepaliveLoop() {
         keepaliveTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 6.0, repeating: 6.0)
+        // Tight 2.5s heartbeat / 6.0s silence timeout so simultaneous Wi-Fi+BT drop clears quickly (`[S4-01]`).
+        timer.schedule(deadline: .now() + 2.5, repeating: 2.5)
         timer.setEventHandler { [weak self] in
             guard let self, self.isEnabled, self.isConnected, let conn = self.connection else { return }
-            if Date().timeIntervalSince(self.lastInboundAt) > 14.0 {
+            if Date().timeIntervalSince(self.lastInboundAt) > 6.0 {
                 self.tearDownConnection(notify: true)
                 self.sendUdpDiscoveryProbe()
                 return
@@ -284,17 +301,27 @@ public final class WifiLinkClient: @unchecked Sendable {
         connection = conn
         receiveBuffer.removeAll(keepingCapacity: true)
 
+        connectTimeoutWorkItem?.cancel()
+        let timeoutItem = DispatchWorkItem { [weak self] in
+            guard let self, self.isConnecting, self.connection === conn else { return }
+            self.tearDownConnection(notify: false)
+        }
+        connectTimeoutWorkItem = timeoutItem
+        queue.asyncAfter(deadline: .now() + 6.0, execute: timeoutItem)
+
         conn.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+            guard let self, self.connection === conn else { return }
             switch state {
             case .ready:
+                self.connectTimeoutWorkItem?.cancel()
+                self.connectTimeoutWorkItem = nil
                 self.isConnecting = false
                 self.isConnected = true
                 self.lastInboundAt = Date()
                 self.onEvent(.connected(name: self.currentPeerName, host: self.currentHost))
                 self.sendMacHelloStatusRequest()
                 self.receiveNextChunk(on: conn)
-            case .failed, .cancelled:
+            case .waiting, .failed, .cancelled:
                 self.tearDownConnection(notify: true)
             default:
                 break
@@ -373,6 +400,8 @@ public final class WifiLinkClient: @unchecked Sendable {
     }
 
     private func tearDownConnection(notify: Bool) {
+        connectTimeoutWorkItem?.cancel()
+        connectTimeoutWorkItem = nil
         let wasConnected = isConnected
         isConnected = false
         isConnecting = false

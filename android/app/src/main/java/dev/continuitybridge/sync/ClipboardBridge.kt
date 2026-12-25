@@ -34,13 +34,15 @@ class ClipboardBridge(
     private val shellBridge: LocalShellBridgeClient? = null,
     private val dedupeCache: DedupeCache = DedupeCache(),
     private val isEnabled: () -> Boolean,
+    private val maxUtf8BytesProvider: () -> Int = { MAX_CLIPBOARD_UTF8_BYTES },
     private val onOutgoingClip: suspend (msgType: Byte, payload: ByteArray, preview: String) -> Unit,
     private val onIncomingClipApplied: (preview: String, isUrl: Boolean) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var shizukuRegistered = false
-    private var nativeRegistered = false
+    @Volatile private var shizukuRegistered = false
+    @Volatile private var nativeRegistered = false
+    @Volatile private var lastSyncedHash: String? = null
 
     private val binderCallback = object : IClipboardCallback.Stub() {
         override fun onPrimaryClipChanged(text: String?) {
@@ -82,6 +84,10 @@ class ClipboardBridge(
         }
     }
 
+    fun onShizukuBinderDied() {
+        shizukuRegistered = false
+    }
+
     fun detach() {
         if (shizukuRegistered) {
             runCatching { shizukuClient.getBridgeOrNull()?.unregisterClipboardListener() }
@@ -96,30 +102,53 @@ class ClipboardBridge(
         }
     }
 
+    enum class PushOutcome {
+        SENT,
+        PAUSED,
+        EMPTY,
+        UNCHANGED,
+        TOO_LARGE
+    }
+
     /** Reads the current Android clipboard (when app has focus or button tapped) and syncs to Mac if new. */
-    fun syncCurrentClipboardNow(forceResend: Boolean = false): String? {
-        if (!isEnabled()) return null
-        val text = readNativeClipboardText() ?: return null
-        if (forceResend) {
-            pushTextToPeer(text, skipDedupeCheck = true)
-        } else {
-            handleLocalClipChanged(text)
-        }
-        return text
+    fun syncCurrentClipboardNow(forceResend: Boolean = false): String? =
+        syncCurrentClipboardWithOutcome(forceResend).second
+
+    fun syncCurrentClipboardWithOutcome(forceResend: Boolean = false): Pair<PushOutcome, String?> {
+        if (!isEnabled()) return PushOutcome.PAUSED to null
+        val text = readNativeClipboardText() ?: return PushOutcome.EMPTY to null
+        val outcome = pushTextToPeer(text, skipDedupeCheck = forceResend)
+        return outcome to if (outcome == PushOutcome.SENT) text else null
     }
 
     fun handleLocalClipChanged(text: String) {
+        if (!isEnabled()) return
         pushTextToPeer(text, skipDedupeCheck = false)
     }
 
-    private fun pushTextToPeer(text: String, skipDedupeCheck: Boolean) {
-        val hash = CryptoBox.sha256(text)
-        val hashHex = CryptoBox.toHex(hash)
-        if (!skipDedupeCheck && dedupeCache.isRecentlySeen(hashHex)) {
-            Log.d(TAG, "Suppressed echo clipboard update ($hashHex)")
-            return
+    private fun pushTextToPeer(text: String, skipDedupeCheck: Boolean): PushOutcome {
+        val utf8Bytes = text.toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+        val effectiveCap = maxUtf8BytesProvider().coerceIn(512, MAX_CLIPBOARD_UTF8_BYTES)
+        if (utf8Bytes.size > effectiveCap) {
+            Log.i(TAG, "Clipboard text (${utf8Bytes.size}B) exceeds transport cap (${effectiveCap}B); skipping direct sync")
+            return PushOutcome.TOO_LARGE
         }
-        dedupeCache.record(hashHex)
+
+        val hash = CryptoBox.sha256(utf8Bytes)
+        val hashHex = CryptoBox.toHex(hash)
+        if (!skipDedupeCheck) {
+            // Persistent lastSyncedHash prevents re-sending Mac-originated or already-synced text after 5s TTL expires.
+            if (hashHex == lastSyncedHash) {
+                return PushOutcome.UNCHANGED
+            }
+            if (!dedupeCache.recordIfAbsent(hashHex)) {
+                Log.d(TAG, "Suppressed echo clipboard update ($hashHex)")
+                return PushOutcome.UNCHANGED
+            }
+        } else {
+            dedupeCache.record(hashHex)
+        }
+        lastSyncedHash = hashHex
 
         val trimmed = text.trim()
         val isUrl = trimmed.startsWith("https://") || trimmed.startsWith("http://")
@@ -136,14 +165,10 @@ class ClipboardBridge(
             .putUInt64(ProtocolConstants.TlvTag.TIMESTAMP_MS, System.currentTimeMillis())
             .build()
 
-        if (payload.size > ProtocolConstants.MAX_BLE_PAYLOAD_BYTES) {
-            Log.i(TAG, "Clipboard payload (${payload.size}B) exceeds 4KB cap; skipping direct sync")
-            return
-        }
-
         scope.launch {
             onOutgoingClip(msgType, payload, text.take(80))
         }
+        return PushOutcome.SENT
     }
 
     fun applyRemoteClip(tlvPayload: ByteArray, isUrl: Boolean) {
@@ -151,16 +176,17 @@ class ClipboardBridge(
         val map = runCatching { TlvCodec.decode(tlvPayload) }.getOrNull() ?: return
         val sourceId = map.getString(ProtocolConstants.TlvTag.SOURCE_ID)
         val text = map.getString(ProtocolConstants.TlvTag.TEXT) ?: return
-        val hashBytes = map[ProtocolConstants.TlvTag.SHA256] ?: CryptoBox.sha256(text)
-        val hashHex = CryptoBox.toHex(hashBytes)
+        // Always hash actual decoded text locally so echo suppression never relies on unverified TLV_SHA256.
+        val hashHex = CryptoBox.toHex(CryptoBox.sha256(text))
 
         if (dedupeCache.shouldIgnore(hashHex, sourceId, localDeviceId)) {
             Log.d(TAG, "Ignored duplicate/self clipboard packet from $sourceId")
             return
         }
 
-        // Record hash BEFORE writing to clipboard so listener won't echo back
+        // Record hash & persistent lastSyncedHash BEFORE writing to clipboard so focus/listener never echoes back.
         dedupeCache.record(hashHex)
+        lastSyncedHash = hashHex
 
         val localDaemon = shellBridge
         if (localDaemon != null && localDaemon.connected.value) {
@@ -217,5 +243,9 @@ class ClipboardBridge(
 
     companion object {
         private const val TAG = "ClipboardBridge"
+        /** Stay strictly below 65,535B TLV field limit and 64KB Wi-Fi frame cap. */
+        const val MAX_CLIPBOARD_UTF8_BYTES = 48_000
+        /** Strictly safe for BLE even at minimum negotiated MTU=23 (255 × 14B = 3,570B minus TLV overhead). */
+        const val BLE_SAFE_CLIPBOARD_UTF8_BYTES = 3_200
     }
 }

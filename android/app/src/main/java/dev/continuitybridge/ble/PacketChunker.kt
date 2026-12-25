@@ -39,6 +39,8 @@ data class ReassembledMessage(
  */
 class PacketChunker(
     private val reassemblyTimeoutMs: Long = ProtocolConstants.REASSEMBLY_TIMEOUT_MS,
+    private val maxInFlight: Int = MAX_IN_FLIGHT_MESSAGES,
+    private val maxAssembledBytes: Int = ProtocolConstants.MAX_BLE_PAYLOAD_BYTES,
     private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private val nextMsgId = AtomicInteger(0)
@@ -48,7 +50,8 @@ class PacketChunker(
         val msgType: Byte,
         val totalChunks: Int,
         val createdAtMs: Long,
-        val chunks: MutableMap<Int, ByteArray> = HashMap()
+        val chunks: MutableMap<Int, ByteArray> = HashMap(),
+        var accumulatedBytes: Int = 0
     )
 
     private val inFlight = LinkedHashMap<Int, InFlightBuffer>()
@@ -58,6 +61,10 @@ class PacketChunker(
             .coerceAtLeast(ProtocolConstants.FRAME_HEADER_SIZE + 1)
         return (effectiveMtu - ProtocolConstants.FRAME_HEADER_SIZE).coerceAtLeast(1)
     }
+
+    /** Maximum single-message payload representable at the given negotiated ATT MTU. */
+    fun maxPayloadSize(negotiatedMtu: Int): Int =
+        minOf(ProtocolConstants.MAX_BLE_PAYLOAD_BYTES, maxChunkPayloadSize(negotiatedMtu) * ProtocolConstants.MAX_CHUNK_COUNT)
 
     fun shouldEscalateToLan(payloadSizeBytes: Int): Boolean =
         payloadSizeBytes > ProtocolConstants.MAX_BLE_PAYLOAD_BYTES
@@ -120,18 +127,32 @@ class PacketChunker(
 
         // Fast path for single-chunk messages
         if (totalChunks == 1) {
+            if (chunkPayload.size > maxAssembledBytes) return null
             return ReassembledMessage(version, msgType, msgId, chunkPayload)
         }
 
         val now = clockMs()
         val existing = inFlight[msgId]
-        val buffer = if (existing == null || existing.totalChunks != totalChunks || existing.msgType != msgType) {
-            InFlightBuffer(version, msgType, totalChunks, now).also { inFlight[msgId] = it }
-        } else {
+        val buffer = if (existing != null) {
+            // Per protocol/ble_spec.md: reject conflicting totalChunks or msgType without clobbering active buffer.
+            if (existing.totalChunks != totalChunks || existing.msgType != msgType) {
+                return null
+            }
             existing
+        } else {
+            if (inFlight.size >= maxInFlight.coerceAtLeast(1)) {
+                evictOldest()
+            }
+            InFlightBuffer(version, msgType, totalChunks, now).also { inFlight[msgId] = it }
         }
 
+        val previousLen = buffer.chunks[chunkIdx]?.size ?: 0
+        val nextTotal = buffer.accumulatedBytes - previousLen + chunkPayload.size
+        if (nextTotal > maxAssembledBytes) {
+            return null
+        }
         buffer.chunks[chunkIdx] = chunkPayload
+        buffer.accumulatedBytes = nextTotal
         if (buffer.chunks.size < buffer.totalChunks) {
             return null
         }
@@ -167,4 +188,13 @@ class PacketChunker(
 
     @Synchronized
     fun clear() = inFlight.clear()
+
+    private fun evictOldest() {
+        val oldest = inFlight.entries.minByOrNull { it.value.createdAtMs }?.key ?: return
+        inFlight.remove(oldest)
+    }
+
+    companion object {
+        const val MAX_IN_FLIGHT_MESSAGES = 64
+    }
 }

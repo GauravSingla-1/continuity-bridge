@@ -13,8 +13,11 @@ public final class OtpInjector: @unchecked Sendable {
         self.notifications = notifications
     }
 
-    public func handleOtpEvent(code: String, sender: String, sourceId: String?, sha256: Data?) {
-        pasteboardMonitor.applyRemoteText(code, sourceId: sourceId, sha256: sha256)
+    @discardableResult
+    public func handleOtpEvent(code: String, sender: String, sourceId: String?, sha256: Data?) -> Bool {
+        let applied = pasteboardMonitor.applyRemoteText(code, sourceId: sourceId, sha256: sha256)
+        guard applied else { return false }
         notifications.showOtpBanner(code: code, sender: sender)
+        return true
     }
 }

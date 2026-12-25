@@ -54,19 +54,39 @@ public final class PasteboardMonitor: @unchecked Sendable {
         }
     }
 
-    public func applyRemoteText(_ text: String, sourceId: String?, sha256: Data?) {
-        let digest = sha256 ?? CryptoBox.sha256(text: text)
-        let hashHex = CryptoBox.toHex(digest)
-        guard !dedupeCache.shouldIgnore(hashHex: hashHex, sourceDeviceId: sourceId, localDeviceId: localDeviceId) else {
-            return
+    @discardableResult
+    public func applyRemoteText(_ text: String, sourceId: String?, sha256: Data?) -> Bool {
+        guard !text.isEmpty else { return false }
+        let actualHash = CryptoBox.sha256(text: text)
+        let actualHex = CryptoBox.toHex(actualHash)
+        guard !dedupeCache.shouldIgnore(hashHex: actualHex, sourceDeviceId: sourceId, localDeviceId: localDeviceId) else {
+            return false
         }
-        dedupeCache.record(hashHex: hashHex)
+        if let sha256, !sha256.isEmpty {
+            let remoteHex = CryptoBox.toHex(sha256)
+            if remoteHex != actualHex,
+               dedupeCache.shouldIgnore(hashHex: remoteHex, sourceDeviceId: sourceId, localDeviceId: localDeviceId) {
+                return false
+            }
+            dedupeCache.record(hashHex: remoteHex)
+        }
+        dedupeCache.record(hashHex: actualHex)
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.pasteboard.clearContents()
             self.pasteboard.setString(text, forType: .string)
             self.lastChangeCount = self.pasteboard.changeCount
         }
+        return true
+    }
+
+    /// Writes `text` to the local Mac pasteboard while suppressing echo back to the paired phone.
+    public func copyLocallyWithoutBounce(_ text: String) {
+        let actualHex = CryptoBox.toHex(CryptoBox.sha256(text: text))
+        dedupeCache.record(hashHex: actualHex)
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        lastChangeCount = pasteboard.changeCount
     }
 
     private func beginAwakeActivity() {
@@ -102,10 +122,12 @@ public final class PasteboardMonitor: @unchecked Sendable {
         lastChangeCount = current
         guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return }
 
+        // Check UTF-8 byte budget BEFORE TLV encoding so >64KB clipboard items never trip TlvCodec's 0xFFFF precondition.
+        guard text.utf8.count <= 3_400 else { return }
+
         let hash = CryptoBox.sha256(text: text)
         let hashHex = CryptoBox.toHex(hash)
-        guard !dedupeCache.isRecentlySeen(hashHex: hashHex) else { return }
-        dedupeCache.record(hashHex: hashHex)
+        guard dedupeCache.recordIfAbsent(hashHex: hashHex) else { return }
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let isURL = (trimmed.hasPrefix("https://") || trimmed.hasPrefix("http://")) && !trimmed.contains("\n")

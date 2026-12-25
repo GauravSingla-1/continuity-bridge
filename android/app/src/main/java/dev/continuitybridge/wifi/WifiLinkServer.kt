@@ -96,9 +96,22 @@ class WifiLinkServer(
         udpJob = null
         runCatching { udpSocket?.close() }
         udpSocket = null
-        closeClient()
+        closeClient(notifyListener = true)
         runCatching { serverSocket?.close() }
         serverSocket = null
+    }
+
+    /** Immediately tears down any active/half-open client socket (e.g. when Wi-Fi powers off). */
+    fun disconnectClient() {
+        closeClient(notifyListener = true)
+    }
+
+    /** Re-registers NSD discovery cleanly after Wi-Fi reconnect or post-boot network availability. */
+    fun refreshDiscovery() {
+        val port = serverSocket?.localPort ?: return
+        if (!running) return
+        unregisterNsd()
+        registerNsd(port)
     }
 
     suspend fun sendControlEvent(msgType: Byte, payload: ByteArray): Boolean =
@@ -122,7 +135,7 @@ class WifiLinkServer(
                 true
             }.onFailure { err ->
                 Log.w(TAG, "Wi-Fi frame write failed: ${err.message}")
-                closeClient()
+                closeClient(notifyListener = true)
             }.getOrDefault(false)
         }
 
@@ -139,7 +152,7 @@ class WifiLinkServer(
                     runCatching {
                         socket.tcpNoDelay = true
                         socket.keepAlive = true
-                        socket.soTimeout = 20_000
+                        socket.soTimeout = CLIENT_READ_TIMEOUT_MS
                     }
                     clientOut = runCatching {
                         DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
@@ -210,12 +223,17 @@ class WifiLinkServer(
         }
     }
 
-    private fun closeClient() {
-        synchronized(clientLock) {
+    private fun closeClient(notifyListener: Boolean = false) {
+        val hadActive = synchronized(clientLock) {
+            val active = clientSocket != null
             runCatching { clientOut?.close() }
             clientOut = null
             runCatching { clientSocket?.close() }
             clientSocket = null
+            active
+        }
+        if (notifyListener && hadActive) {
+            listener.onWifiLinkStateChanged(connected = false, peerName = null, peerAddress = null)
         }
     }
 
@@ -296,15 +314,18 @@ class WifiLinkServer(
         val peerBytes = (peerAddress as? Inet4Address)?.address
         val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
         var preferred: String? = null
-        var fallback: String? = null
+        var secondary: String? = null
         while (interfaces.hasMoreElements()) {
             val iface = interfaces.nextElement()
             if (!iface.isUp || iface.isLoopback) continue
+            val name = iface.name.lowercase()
+            if (!isLocalLanInterface(name)) continue
             val addrs = iface.inetAddresses
             while (addrs.hasMoreElements()) {
                 val addr = addrs.nextElement()
                 if (addr is Inet4Address && !addr.isLoopbackAddress) {
                     val ip = addr.hostAddress ?: continue
+                    if (ip.startsWith("169.254.")) continue
                     val bytes = addr.address
                     if (peerBytes != null &&
                         bytes.size == 4 && peerBytes.size == 4 &&
@@ -312,19 +333,30 @@ class WifiLinkServer(
                     ) {
                         return ip
                     }
-                    val name = iface.name.lowercase()
                     if (preferred == null && (name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan"))) {
                         preferred = ip
+                    } else if (secondary == null) {
+                        secondary = ip
                     }
-                    if (fallback == null) fallback = ip
                 }
             }
         }
-        return preferred ?: fallback
+        return preferred ?: secondary
     }
+
+    private fun isLocalLanInterface(name: String): Boolean =
+        name.startsWith("wlan") ||
+            name.startsWith("wlp") ||
+            name.startsWith("swlan") ||
+            name.startsWith("ap") ||
+            name.startsWith("eth") ||
+            name.startsWith("rndis") ||
+            name.startsWith("usb") ||
+            name.startsWith("en")
 
     companion object {
         private const val TAG = "WifiLinkServer"
         private const val MAX_FRAME_BYTES = 64 * 1024
+        private const val CLIENT_READ_TIMEOUT_MS = 8_000
     }
 }
